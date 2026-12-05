@@ -8,14 +8,18 @@ struct CleaningPlan: Codable, Identifiable, Sendable {
     let days: Int
     let partial: Bool
     let files: [FileSnapshot]
+    let coverage: [CoverageEntry]?
 
-    init(days: Int, results: [AreaResult], interrupted: Bool = false) {
+    init(days: Int, results: [AreaResult], interrupted: Bool = false, coverage: [CoverageEntry]? = nil) {
         schemaVersion = 1
         id = UUID()
         createdAt = Date()
         self.days = days
-        partial = interrupted || results.contains { $0.incomplete }
+        partial = interrupted || results.contains { $0.incomplete } || (coverage?.contains {
+            [.pending, .scanning, .denied, .redirected, .discoveryFailed, .partial, .cancelled, .unknown].contains($0.status)
+        } ?? false)
         files = results.flatMap { $0.candidates }
+        self.coverage = coverage
     }
 
     func verify() -> PlanVerification {

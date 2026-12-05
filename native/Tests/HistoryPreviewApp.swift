@@ -3,9 +3,10 @@ import SwiftUI
 
 @main
 struct HistoryPreviewApp: App {
+    @NSApplicationDelegateAdaptor(SafeCleanAppDelegate.self) private var delegate
     @StateObject private var model: ScanModel
     @State private var lightMode = false
-    @State private var screen = "applications"
+    @State private var screen = "design"
     init() {
         let model = ScanModel()
         let fixtures: [(String, OperationState, Int64, String?)] = [
@@ -43,6 +44,11 @@ struct HistoryPreviewApp: App {
             return row
         }
         model.rawResults = model.results
+        model.coverage = model.results.map {
+            CoverageEntry(id: $0.id, path: $0.path, status: $0.incomplete ? .partial : .completed,
+                          reason: $0.incomplete ? "合成的枚举受限夹具，未扫描部分大小未知" : "")
+        } + [CoverageEntry(id: "container-discovery", path: "/UI-Preview/Library/Containers",
+                          status: .discoveryFailed, reason: "合成的权限不足夹具，未发现区域数量未知", discovery: true)]
         model.candidateIndex = CandidateIndex.build(results: model.results, home: home, catalog: model.catalog)
         model.current = "只读合成夹具 · 不操作真实文件"
         model.upgradeStatus = "验收夹具 · 数据兼容检查通过"
@@ -55,17 +61,23 @@ struct HistoryPreviewApp: App {
                     Label("只读界面验收", systemImage: "testtube.2")
                     Spacer()
                     Picker("页面", selection: $screen) {
+                        Text("0.4 布局").tag("design")
+                        Text("批次").tag("batch")
                         Text("应用分组").tag("applications")
                         Text("配置错误").tag("error")
                         Text("升级阻断").tag("upgrade")
                         Text("历史").tag("history")
                         Text("全部完成").tag("success")
                         Text("部分完成").tag("partial")
-                    }.pickerStyle(.segmented).frame(width: 500)
+                    }.pickerStyle(.segmented).frame(width: 580)
                     Toggle("浅色外观", isOn: $lightMode).toggleStyle(.switch).controlSize(.small)
                 }.padding(.horizontal, 24).padding(.vertical, 12)
                 Divider()
-                if screen == "applications" || screen == "error" || screen == "upgrade" {
+                if screen == "design" {
+                    V040DesignPreview()
+                } else if screen == "batch" {
+                    BatchFixturePreview()
+                } else if screen == "applications" || screen == "error" || screen == "upgrade" {
                     MainView(model: model)
                 } else if screen == "history" {
                     OperationHistoryView(model: model)

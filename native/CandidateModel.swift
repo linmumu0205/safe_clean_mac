@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 extension ScanModel {
-    var activePaths: Set<String> { Set(candidateIndex.contexts.keys) }
+    var activePaths: Set<String> { candidateIndex.paths }
 
     func title(for area: AreaResult) -> String {
         guard area.id.hasPrefix("application:") else { return DesktopStyle.name(area.id) }
@@ -24,6 +24,7 @@ extension ScanModel {
                         (report.backup == nil ? "数据兼容检查通过" : "数据兼容检查通过 · 升级前记录已备份")
                 }
                 try CompatibilityGuard.check(PlanStore.application.directory.deletingLastPathComponent())
+                if !batchHistoryLoaded { try await loadBatchHistory() }
                 await updateCandidates()
             } catch { failUpgrade(error.localizedDescription) }
             planBusy = false

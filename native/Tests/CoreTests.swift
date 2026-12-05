@@ -22,6 +22,10 @@ struct TestTrash: TrashService {
 struct CoreTests {
     static func main() async throws {
         setbuf(stdout, nil)
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--batch-crash-worker" {
+            try batchCrashWorker(root: URL(fileURLWithPath: CommandLine.arguments[2]), stage: CommandLine.arguments[3])
+            return
+        }
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--upgrade-worker" {
             try upgradeCrashWorker(root: URL(fileURLWithPath: CommandLine.arguments[2]), stage: CommandLine.arguments[3])
             return
@@ -362,6 +366,8 @@ struct CoreTests {
             print("PASS: native reference Trash after same-path replacement, fixture returned")
         }
         try runPolicyTests(home: home)
+        try await runCoverageQueryTests(home: home)
+        try runBatchTests(home: home)
         try runUpgradeTests(home: home)
         try runCrashTests(home: home)
         print("PASS: discovery, filtering, snapshots, mutations, cancellation, plan persistence, history, permissions")

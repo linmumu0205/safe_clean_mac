@@ -6,22 +6,27 @@
 当前主要使用方式是原生 SwiftUI 桌面应用：扫描已知缓存与日志区域，查看明细，
 手动勾选后移入系统废纸篓，并通过操作历史逐项恢复。
 
-> **当前源码为 0.3.0 桌面测试版，不是稳定正式版。**
+> **本文对应 0.4.0（build 5）桌面测试版，不是稳定正式版。**
 > 支持 Apple Silicon，要求 macOS 13 或以上。不需要 Python 或 Web 服务。
 > 安装包使用 ad hoc 签名，尚未获得 Developer ID 签名与 Apple 公证。
 > 不承诺绝对不会误删；缓存目录和年龄阈值不能证明文件一定可以清理。
 
-当前预发布版本为 **0.3.0（build 4）**，已加入启动数据兼容检查与迁移前备份。
+0.4.0 在 0.3.0 的基础上加入扫描覆盖报告、可取消查询、完整选择确认和安全清理批次。
+0.4.0 尚未创建 GitHub Release；代码与测试包采用仓库分发，不能将本地验收等同远程上传完成。
 从旧版升级请先阅读 [升级与降级限制](UPGRADE.md)，退出全部旧版后再替换应用。
 已发布的旧二进制不认识新版兼容标记，暂不支持降级后继续清理。
 
 ## 下载与安装
 
-前往 [0.3.0 预发布页面](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.3.0-preview.1)，
-下载 Apple Silicon 测试包：
+### 0.4.0 仓库测试包
 
-- `SafeCleanMac-0.3.0-preview-arm64.dmg`
-- 对应的 `.dmg.sha256` 校验文件（建议核对）
+- [下载 Apple Silicon DMG](https://raw.githubusercontent.com/linmumu0205/safe_clean_mac/main/packages/v0.4.0/SafeCleanMac-0.4.0-preview-arm64.dmg)
+- [下载 SHA-256 校验文件](https://raw.githubusercontent.com/linmumu0205/safe_clean_mac/main/packages/v0.4.0/SafeCleanMac-0.4.0-preview-arm64.dmg.sha256)
+
+测试包保存在 `packages/v0.4.0/`，与本轮验收的本地包字节一致。也可以先审查源码，
+运行 `bash scripts/build-macos.sh --preview` 本机构建，产物位于 `dist/`。
+这是仓库分发的未公证测试包，不是 GitHub Release 或稳定正式发行。
+下载链接以 GitHub `main` 分支的实际文件为准；若尚未同步代码与安装包，链接暂不可用。
 
 1. 打开 DMG，将 `Safe Clean Mac.app` 拖入 `Applications`。
 2. 推出磁盘映像，从“应用程序”打开 Safe Clean Mac。
@@ -32,14 +37,21 @@
 如不接受测试包的分发限制，可先审查源码，再按下方说明本机构建。
 
 0.2.0 旧发布资产保留供核对；其二进制不认识新的兼容标记，不要降级后继续清理。
+0.3.0 的旧预发布资产仍在 [历史 Release](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.3.0-preview.1) 中保留。
 
 在终端进入下载目录检查文件完整性：
 
 ```bash
-shasum -a 256 -c SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
+shasum -a 256 -c SafeCleanMac-0.4.0-preview-arm64.dmg.sha256
 ```
 
 显示 `OK` 表示与发布摘要一致，不代表软件已经过 Apple 公证。
+
+本轮已验收的 0.4.0 DMG SHA-256：
+
+```text
+a733934acede04d97c08a20d0cf96181fcd5cd00d2706138082c073319ad6149
+```
 
 ## 使用方式
 
@@ -50,12 +62,51 @@ shasum -a 256 -c SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
    访问失败或中断会标记为不完整，不能将其理解为完整磁盘统计。
 4. **审查文件**：通过分类、搜索和排序定位区域，点击区域查看明细。
    文件默认不勾选；核对路径、用途、数量和大小，再分批选择。
-5. **确认清理**：先关闭相关应用，首次只选择少量确认可清理的缓存。
-   确认“移入废纸篓”后，结果页会显示成功项和逐项失败原因，并更新候选统计。
+5. **确认清理**：先关闭相关应用，打开“完整已选清单”，检查跨区域及筛选隐藏的全部选择。
+   最终确认中的 Return 会返回检查；明确点击移动按钮才开始本批次。
 6. **必要时恢复**：在“操作历史”筛选可恢复项目并逐个恢复。
    原路径已有文件或校验不一致时会拒绝恢复，不覆盖已有内容。
 
-### 0.3.0 新增：应用归属、说明和忽略
+### 如何阅读批次结果
+
+| 项目 | 含义 |
+| --- | --- |
+| 成功 | 已确认移入废纸篓，不代表空间已释放 |
+| 跳过 | 文件变化、规则限制等原因阻止处理，详见逐项原因 |
+| 失败 | 已确认的失败结果，不等于所有异常都能确定未移动 |
+| 未处理 | 尚未启动处理，不计入成功或失败 |
+| 执行中 | 当前正在核验、移动或提交日志的文件 |
+| 需核对 | 日志或结果证据不完整，不能推断为成功或失败 |
+
+“已处理”只统计成功、跳过和失败。点击“逐项结果与关联日志”核对原路径和操作 ID；
+历史批次可从“操作历史”的“查看已存批次”打开，不会自动重试。
+
+### 停止、退出与恢复
+
+- “停止扫描”结束本轮扫描并保留部分结果，未扫描范围不会伪装为已完成。
+- “停止后续处理”不打断当前文件的移动或日志提交；等待当前文件收尾后，不再启动下一项。
+- 停止不是撤销。恢复已移动文件，需要在操作历史中明确选择恢复。
+- 清理中关闭窗口或退出时，可继续查看，或选择停止后等待安全收尾再关闭。
+- Return 在最终确认中返回检查，Escape 安全取消；不会作为直接清理快捷键。
+- 异常结束后只核对日志，不自动续跑、重试或恢复；遇到“需核对”不要直接重复清理。
+
+### 0.4.0：覆盖、查询和安全批次
+
+- 覆盖摘要与详情区分完成、忽略、受限、未完成、缺失及未知；无法访问不等于零字节。
+- Containers 发现失败时明确说明未知区域数量，不将部分结果外推为磁盘总量。
+- 文件路径搜索采用约 200ms 防抖，可取消排序、筛选工作，按结果修订缓存排序索引。
+- 查询更新期间保留上一份结果，但旧列表只读；全局已选不因搜索、排序或分组被清空。
+- 全部选择先经过完整清单与最终确认，生成固定批次 ID，逐项显示成功、跳过、失败、
+  未处理、执行中和需核对。没有剩余时间估算或自动重试。
+- “停止后续处理”等待当前文件的安全边界；停止不是撤销，不恢复已移动文件。
+- 清理中关闭窗口或退出会要求“继续查看／停止后关闭或退出”，不静默后台清理。
+- 重启会核对中断记录，不自动续跑。在“操作历史”的“查看已存批次”中查看批次详情。
+- 仍为内存候选模型，300 项分批显示不是数据库分页；大规模候选仍会占用内存。
+
+本轮详情：[实现与性能验收](VALIDATION_V0.4.0.md)、[UI 实测记录](UI_ACCEPTANCE_V0.4.0.md)、
+[本地测试版变更说明](RELEASE_NOTES_V0.4.0.md)。
+
+### 保留：应用归属、说明和忽略
 
 - 在“按应用 / 按区域”间切换，同一应用跨区域聚合，保留原路径和选择状态。
 - 未识别内容进入“归属未确认”，不推断为无用残留；应用图标采用统一回退图标。
@@ -85,7 +136,9 @@ shasum -a 256 -c SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
 
 0.3.0 另使用同目录的 `IgnoreRules.json` 保存应用和子目录忽略配置。
 原有区域排除仍保存在应用偏好中，升级不会主动清空。
-build 4 另使用 `Compatibility.json`、`UpgradePending.json` 和 `Backups/` 管理接管状态。
+使用 `Compatibility.json`、`UpgradePending.json` 和 `Backups/` 管理接管状态。
+0.4.0 在 `Operations/Batches/<批次 UUID>/` 保存冻结选择、摘要和逐项结果；
+这些记录包含本地路径，不是文件内容备份，不要删除以绕过核对。
 备份只有配置和操作记录，不包含被清理文件；不能通过覆盖旧记录替代文件恢复。
 
 不要将个人记录提交到公开仓库。仍需恢复文件时，请保留操作记录和废纸篓内容。
@@ -118,7 +171,7 @@ build 4 另使用 `Compatibility.json`、`UpgradePending.json` 和 `Backups/` �
 ## 从源码构建
 
 要求 Apple Silicon Mac、macOS 13+ 和可用的 Apple Command Line Tools（`xcrun`）。
-当前发布 DMG 仅面向 Apple Silicon，Intel 尚未经过真实机器运行验收。
+当前测试 DMG 仅面向 Apple Silicon，Intel 尚未经过真实机器运行验收。
 
 ```bash
 git clone git@github.com:linmumu0205/safe_clean_mac.git
@@ -132,8 +185,8 @@ bash scripts/build-macos.sh --preview
 
 ```text
 dist/Safe Clean Mac.app
-dist/SafeCleanMac-0.3.0-preview-arm64.dmg
-dist/SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
+dist/SafeCleanMac-0.4.0-preview-arm64.dmg
+dist/SafeCleanMac-0.4.0-preview-arm64.dmg.sha256
 ```
 
 其他检查：
@@ -143,14 +196,18 @@ dist/SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
 xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
 
 # 只读挂载 DMG，验证包结构和应用签名完整性，完成后卸载
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.3.0-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.0-preview-arm64.dmg
 
-# 临时 10,000 文件基准（固定已发布源码基线，不改动工作树）
-bash scripts/benchmark-native.sh
+# 0.4 对照 0.3：10,000 个临时文件及 10k/100k 合成查询元数据
+bash scripts/benchmark-v040.sh
+
+# 独立界面预览：合成记录，不执行真实清理
+bash scripts/build-ui-preview.sh
 ```
 
-源码、构建脚本、测试与图标纳入 Git；生成的 App、DMG 和校验文件通过
-GitHub Release 分发，`dist/` 不提交，避免二进制历史让源码仓库膨胀。
+源码、构建脚本、测试与图标纳入 Git；0.4.0 经单独授权，将已核验的 DMG 与校验文件
+放入 `packages/v0.4.0/` 随代码推送。`dist/` 仍不提交，不上传构建缓存、日志、临时夹具
+或个人操作记录。历史 GitHub Release 资产保留；新建标签或 Release 需要另行授权。
 正式签名、公证配置和已知限制见 [原生开发说明](native/README.md)。
 
 ## 旧版 Web 与命令行
@@ -176,6 +233,16 @@ python3 safe_clean_web.py
 - [命令行使用说明](README_SAFE_MAC_CLEAN.md)
 - [Web 使用说明](README_SAFE_MAC_CLEAN_WEB.md)
 - [图标来源与适配说明](native/Assets/README.md)
+- [0.4.0 实现、安全与性能验收](VALIDATION_V0.4.0.md)
+- [0.4.0 UI 实测记录](UI_ACCEPTANCE_V0.4.0.md)
+- [0.4.0 变更说明](RELEASE_NOTES_V0.4.0.md)
+
+## 文档与推送约定
+
+每次推送前同步核对本 README 的版本/构建号、功能与使用步骤、安装包路径、摘要、
+升级限制和测试状态；相关约定记录在 [AGENTS.md](AGENTS.md)。
+README、源码和安装包应属于同一次版本交付。只有远程分支和文件验证成功后，才能报告
+“已推送”；提交或上传受阻时，必须明确说明仍只有本地更新。
 
 ## License
 

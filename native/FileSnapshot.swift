@@ -13,7 +13,7 @@ enum PlanError: Error, Equatable, LocalizedError {
     }
 }
 
-struct FileSnapshot: Codable, Sendable {
+struct FileSnapshot: Codable, Sendable, Equatable {
     let path: String
     let root: String
     let device: Int32

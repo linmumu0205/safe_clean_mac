@@ -2,7 +2,11 @@ import Foundation
 
 @main
 struct ModelTests {
-    @MainActor static func main() {
+    @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--query-perf") {
+            try await runQueryCoordinationBenchmark()
+            return
+        }
         let model = ScanModel()
         precondition(model.previewOnly, "Model tests must not enable real file operations")
         let home = URL(fileURLWithPath: "/UI-Preview")
@@ -18,6 +22,8 @@ struct ModelTests {
         model.rawResults = [area]; model.results = [area]
         model.candidateIndex = CandidateIndex.build(results: [area], home: home, catalog: model.catalog)
         model.selectedPaths = Set(area.candidates.map(\.path))
+        precondition(model.activePaths.count == 2 && model.selectedBytes == 20 && model.selectedFiles.count == 2,
+                     "Revision-built path/snapshot cache drives selection without per-query reconstruction")
         model.ignoreApplication(owner)
         precondition(model.results[0].eligible == 1 && model.selectedPaths == [area.candidates[1].path])
         precondition(model.candidateIndex.groups.count == 1 && model.bytes == 10)
@@ -39,5 +45,168 @@ struct ModelTests {
         model.clean(area.candidates)
         precondition(!model.planBusy && model.actionReport == nil)
         print("PASS: isolated model selection pruning, count updates, unignore, corruption guard and no mutation")
+        try await runQueryModelTests()
+        await runQueryErrorTests()
+        await runLifetimeTests()
     }
+}
+
+@MainActor private func runLifetimeTests() async {
+    let first = ScanModel(), second = ScanModel()
+    let files = DebounceGate(), stopped = DebounceGate()
+    first.batchActive = true; second.batchActive = true
+    let fileOne = Task { await files.wait() }
+    let fileTwo = Task { await files.wait() }
+    first.batchTask = fileOne; second.batchTask = fileTwo
+    await files.arrived(2)
+    let registry = BatchWindowRegistry.shared
+    registry.register(first); registry.register(second)
+    precondition(registry.active.count == 2, "Quit includes every active window")
+    registry.beginTermination()
+    let blocked = ScanModel()
+    blocked.clean([])
+    precondition(!blocked.batchActive && blocked.planStatus.contains("退出"), "Quit waiting forbids new batches in other windows")
+    var completed = false
+    let completion = Task { @MainActor in
+        await registry.stopAndWait([first, second], onStopped: { Task { await stopped.wait() } })
+        completed = true
+    }
+    await stopped.arrived(1)
+    precondition(first.batchStopping && second.batchStopping, "Close/quit requests stop before waiting")
+    await files.release(1)
+    await fileOne.value
+    precondition(second.batchStopping && !completed, "A completed first window cannot bypass the second file boundary")
+    await files.release(2)
+    await completion.value
+    precondition(completed)
+    await stopped.release(1)
+    first.batchActive = false; second.batchActive = false
+    first.batchTask = nil; second.batchTask = nil
+    registry.endTermination()
+    precondition(registry.active.isEmpty)
+    print("PASS: all-window close/quit stop-and-wait coordination with deterministic file-boundary barriers")
+}
+
+@MainActor private func runQueryCoordinationBenchmark() async throws {
+    for count in [10_000, 100_000] {
+        let files = (0..<count).map { i in
+            FileSnapshot(path: "/synthetic-only/item-\(i).data", root: "/synthetic-only", device: 0, inode: UInt64(i),
+                size: Int64(i), modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+        }
+        let allowed = Set(files.map(\.path)), revision = UUID()
+        let model = FileQueryModel()
+        model.submit(files: files, allowed: allowed, revision: revision, text: "", sort: .size)
+        await model.completion!.value
+        var latencies: [Double] = [], submissions: [Double] = []
+        for _ in 0..<3 {
+            let previous = model.queryExecutions
+            let start = Date()
+            for i in 0..<20 {
+                model.submit(files: files, allowed: allowed, revision: revision,
+                    text: i == 19 ? "item-123" : "cancelled-\(i)", sort: .size)
+            }
+            submissions.append(Date().timeIntervalSince(start))
+            let lastInput = Date()
+            await model.completion!.value
+            latencies.append(Date().timeIntervalSince(lastInput))
+            precondition(model.queryExecutions - previous == 1 && !model.loading && !model.rows.isEmpty,
+                         "Only final debounced query executes; no stale backlog")
+        }
+        print("coordinator_files=\(count) burst_inputs=20 actual_queries_per_burst=1 samples=3 debounce_seconds=0.2 latest_result_median_seconds=\(latencies.sorted()[1]) main_actor_submit_20_median_seconds=\(submissions.sorted()[1]) latencies=\(latencies)")
+    }
+}
+
+private actor DebounceGate {
+    private var arrivals = 0
+    private var pending: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var observers: [(Int, CheckedContinuation<Void, Never>)] = []
+    func wait() async {
+        arrivals += 1
+        let id = arrivals
+        await withCheckedContinuation { continuation in
+            pending[id] = continuation
+            let ready = observers.filter { $0.0 <= arrivals }
+            observers.removeAll { $0.0 <= arrivals }
+            ready.forEach { $0.1.resume() }
+        }
+    }
+    func arrived(_ count: Int) async {
+        if arrivals >= count { return }
+        await withCheckedContinuation { observers.append((count, $0)) }
+    }
+    func release(_ id: Int) { pending.removeValue(forKey: id)?.resume() }
+}
+
+private actor QueryFaultGate {
+    let gate: DebounceGate
+    private var calls = 0
+    init(_ gate: DebounceGate) { self.gate = gate }
+    func wait() async throws {
+        calls += 1
+        let current = calls
+        await gate.wait()
+        if current == 1 || current == 3 { throw CocoaError(.fileReadUnknown) }
+    }
+}
+
+@MainActor private func runQueryErrorTests() async {
+    let gate = DebounceGate(), revision = UUID()
+    let fault = QueryFaultGate(gate)
+    let model = FileQueryModel(debounce: { try await fault.wait() })
+    let file = FileSnapshot(path: "/synthetic-only/result", root: "/synthetic-only", device: 0, inode: 1,
+        size: 1, modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+    model.submit(files: [file], allowed: [file.path], revision: revision, text: "old", sort: .size)
+    let old = model.completion!
+    await gate.arrived(1)
+    model.submit(files: [file], allowed: [file.path], revision: revision, text: "result", sort: .size)
+    let current = model.completion!
+    await gate.arrived(2)
+    await gate.release(1); await old.value
+    precondition(model.loading && model.error.isEmpty, "Late old errors cannot overwrite current loading or error")
+    await gate.release(2); await current.value
+    precondition(model.rows.count == 1 && model.error.isEmpty)
+    model.submit(files: [file], allowed: [file.path], revision: revision, text: "failure", sort: .size)
+    let failed = model.completion!
+    await gate.arrived(3); await gate.release(3); await failed.value
+    precondition(!model.loading && !model.error.isEmpty && model.rows == [file],
+                 "Current error retains old rows with explicit error, not a false empty result")
+    model.submit(files: [file], allowed: [file.path], revision: revision, text: "result", sort: .size)
+    let retry = model.completion!
+    await gate.arrived(4); await gate.release(4); await retry.value
+    precondition(!model.loading && model.error.isEmpty && model.rows == [file], "Explicit retry clears current failure")
+    print("PASS: deterministic stale-error rejection, current error vs empty result, explicit retry")
+}
+
+@MainActor
+private func runQueryModelTests() async throws {
+    let gate = DebounceGate()
+    let query = FileQueryModel(debounce: { await gate.wait() })
+    let files = (0..<1_000).map { i in
+        FileSnapshot(path: "/query-fixture/\(i)", root: "/query-fixture", device: 0, inode: UInt64(i),
+                     size: Int64(i), modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+    }
+    let paths = Set(files.map(\.path))
+    let revision = UUID()
+    query.submit(files: files, allowed: paths, revision: revision, text: "old", sort: .size)
+    let old = query.completion!
+    await gate.arrived(1)
+    query.submit(files: files, allowed: paths, revision: revision, text: "/99", sort: .size)
+    let current = query.completion!
+    await gate.arrived(2)
+    await gate.release(1)
+    await old.value
+    precondition(query.loading && query.rows.isEmpty, "Old cancelled task cannot clear new loading")
+    await gate.release(2)
+    await current.value
+    precondition(!query.loading && query.rows.count == 11 && query.rows.allSatisfy { $0.path.contains("/99") })
+    query.updateSelection([files[0].path, files[99].path])
+    precondition(query.selectedCount == 1, "Hidden global selections counted independently")
+    query.submit(files: files, allowed: paths, revision: revision, text: "", sort: .name)
+    let closing = query.completion!
+    await gate.arrived(3)
+    query.cancel()
+    await gate.release(3)
+    await closing.value
+    precondition(!query.loading && query.rows.count == 11, "Closing cancels actual work without publishing stale rows")
+    print("PASS: injected debounce barriers, stale loading protection, matching selection count, close cancellation")
 }

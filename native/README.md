@@ -1,5 +1,54 @@
 # macOS desktop preview
 
+Current source and repository testing package: **0.4.0, build 5**. Code and the
+validated DMG are distributed through the repository after separate user approval.
+No tag or GitHub Release is created; this remains an unsigned-by-Developer-ID preview.
+
+## 0.4 architecture
+
+| Module | Responsibility |
+| --- | --- |
+| `ScanCore.swift`, `CoverageViews.swift` | Explicit discovery/scan coverage, bounded error detail, no extrapolation |
+| `FileQuery.swift` | Revision-owned sort indexes, cooperative cancellation inside sorting/filtering |
+| `FileQueryModel.swift` | Injected debounce, generation guards, cancellation propagation, cached visible rows |
+| `SelectedFilesView.swift` | Full global selection, frozen revision, safe Return default in final confirmation |
+| `CleanupBatch.swift` | Immutable selection, per-item durable outcomes, counters, stop boundaries, interrupted record reconciliation |
+| `BatchViews.swift` | Actual event progress, disjoint counters, item results and associated operation IDs |
+| `BatchLifetime.swift` | All-window termination registry, stop-then-close/quit, wait for current file completion |
+
+Batch records live in `Operations/Batches/<UUID>/`: `Selection.json` is immutable,
+`Summary.json` is the batch state, and `<operation UUID>.json` is each item outcome.
+An absent item record means pending, not success. A persisted in-flight item with
+missing file intent means attention, not an inferred successful move. Reopening
+never resumes pending work. File journals remain authoritative. SQLite and file
+operation payloads remain at schema 1; compatibility reader generation is now 2.
+All new writes use the existing compatibility gate and durable private-file helper.
+
+Cancellation is cooperative: workers cannot forcibly interrupt an OS filesystem
+call. A cleanup stop never cancels a native move or journal commit mid-file.
+The UI query model retains the last result read-only during updates. List chunks
+are presentation chunks, not storage pagination; candidates remain in memory.
+Path sets and snapshot maps are constructed with the candidate revision on the
+worker, not re-hashed by the file review view for every keystroke. Modal Escape
+maps to a normal safe response, not an aborted nested termination loop. Once a
+quit is confirmed, other windows cannot start new cleanup batches while waiting.
+
+Additional validation:
+
+```bash
+bash scripts/benchmark-v040.sh
+bash scripts/build-ui-preview.sh
+```
+
+The benchmark pins published 0.3 sources at `499cece`, uses the same 10,000 real
+temporary files for both variants, and 10k/100k synthetic query metadata. Resource
+measurements may require permission for macOS read-only timing sysctls. No user
+cache tree is needed. Results and limitations: `../VALIDATION_V0.4.0.md`.
+
+The isolated UI preview includes actual review controls and six batch outcomes;
+it never invokes real cleanup, preferences, or production data migration. Static
+layout preview comes first, but does not replace actual-control validation.
+
 This native SwiftUI application is a desktop testing milestone.
 It scans, reviews selected files, moves confirmed selections to Trash, and offers
 per-file restoration from operation history. The Python and shell tools remain
@@ -21,7 +70,9 @@ bash scripts/build-macos.sh
 Outputs in `dist/`:
 
 - `Safe Clean Mac.app`
-- `SafeCleanMac-0.3.0-preview-arm64.dmg`
+- `SafeCleanMac-0.4.0-preview-arm64.dmg` (local build output)
+
+The verified repository copy and checksum live in `../packages/v0.4.0/`.
 
 The DMG contains the app and a shortcut to Applications. The application
 requires macOS 13 or later and does not require Python or a local web server.
@@ -81,7 +132,7 @@ not been exercised with real credentials on this machine.
 Verify package layout and embedded app integrity without installing it:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.3.0-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.0-preview-arm64.dmg
 ```
 
 The verifier mounts read-only and checks the app executable, plist, signature
@@ -95,7 +146,7 @@ refuses to overwrite an existing app, and verifies the copied bundle against the
 mounted original:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.3.0-preview-arm64.dmg dist/install-test
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.0-preview-arm64.dmg dist/install-test
 ```
 
 On the development Mac, a copy from the DMG was verified and successfully opened

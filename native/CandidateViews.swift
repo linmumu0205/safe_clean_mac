@@ -10,7 +10,7 @@ struct ApplicationResultsView: View {
     private var groups: [AreaResult] {
         let rows = category == .all ? model.candidateIndex.groups : model.candidateIndex.categoryGroups[category.rawValue] ?? []
         return rows.filter { query.isEmpty || model.title(for: $0).localizedCaseInsensitiveContains(query) ||
-            $0.id.localizedCaseInsensitiveContains(query) || $0.candidates.contains { $0.root.localizedCaseInsensitiveContains(query) } }
+            $0.id.localizedCaseInsensitiveContains(query) || $0.sourceRoots.contains { $0.localizedCaseInsensitiveContains(query) } }
     }
     var body: some View {
         if groups.isEmpty {
@@ -54,7 +54,8 @@ struct CandidateActionsView: View {
     @ObservedObject var model: ScanModel
     @State private var explanation = false
     var body: some View {
-        Button("说明与操作") { explanation = true }.buttonStyle(.borderless).disabled(model.planBusy)
+        Button("说明与操作") { explanation = true }.buttonStyle(.bordered).controlSize(.small).disabled(model.planBusy)
+            .accessibilityLabel("说明与操作：" + URL(fileURLWithPath: file.path).lastPathComponent)
             .sheet(isPresented: $explanation) {
                 VStack(alignment: .leading, spacing: 18) {
                     CandidateExplanationView(file: file, model: model)

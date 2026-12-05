@@ -17,14 +17,14 @@ func runUpgradeTests(home: URL) throws {
     guard let writer = ProcessInfo.processInfo.environment["SAFE_CLEAN_LEGACY_WRITER"] else { throw UpgradeError.corrupt }
     var suiteIDs: [String] = []
     defer { for id in suiteIDs { UserDefaults(suiteName: id)?.removePersistentDomain(forName: id) } }
-    func fixture(_ name: String) throws -> (URL, ScanPreferences, [String: String]) {
+    func fixture(_ name: String, writerOverride: String? = nil) throws -> (URL, ScanPreferences, [String: String]) {
         let root = home.appendingPathComponent("upgrade-" + name)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try Data().write(to: root.appendingPathComponent(".upgrade-test-fixture"))
         let suite = "com.safeclean.upgrade-test." + UUID().uuidString
         suiteIDs.append(suite)
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: writer)
+        process.executableURL = URL(fileURLWithPath: writerOverride ?? writer)
         process.arguments = [root.path, suite]
         try process.run(); process.waitUntilExit()
         try expect(process.terminationStatus == 0, "published fixture writer succeeds")
@@ -156,6 +156,11 @@ func runUpgradeTests(home: URL) throws {
     try expect(rejected { _ = try futurePlans.save(oldPlan) }, "future data refuses plan writes")
     try expect(rejected { _ = try OperationDatabase(directory: futureBase.appendingPathComponent("Operations")) }, "future data refuses database writes")
     try expect(rejected { try IgnoreStore(url: futureBase.appendingPathComponent("IgnoreRules.json")).save(IgnorePolicy()) }, "future data refuses config writes")
+    let futureBatches = BatchStore(directory: futureBase.appendingPathComponent("Operations/Batches"))
+    try expect(rejected {
+        try futureBatches.create(BatchManifest(id: UUID(), createdAt: Date(), files: oldPlan.files.map { BatchFile(id: UUID(), source: $0) }))
+    }, "future data refuses batch writes before creating directories")
+    try expect(!fm.fileExists(atPath: futureBatches.directory.path), "future gate leaves batch directory absent")
     try expect(tryValue { try DatabaseUpgrade.inspect(futureBase.appendingPathComponent("Operations/operations.sqlite3")) } == 0, "future rejection leaves source schema unchanged")
     var corruptMarker = marker
     corruptMarker.minimumReader = 1; corruptMarker.minimumWriterBuild = 4; corruptMarker.lastWriterBuild = 4
@@ -173,6 +178,41 @@ func runUpgradeTests(home: URL) throws {
     let emptyRecords = try OperationDatabase(directory: freshBase.appendingPathComponent("Operations")).read()
     try expect(emptyRecords.isEmpty && tryValue { try DatabaseUpgrade.inspect(freshBase.appendingPathComponent("Operations/operations.sqlite3")) } == 1, "new user receives versioned empty store")
     try expect(tryValue { try freshCoordinator.prepare().backup } == nil, "new user repeat startup is idempotent")
+    guard let v030 = ProcessInfo.processInfo.environment["SAFE_CLEAN_V030_WRITER"] else { throw UpgradeError.corrupt }
+    for stage in ["normal", "backed-up", "database-migrated", "before-manifest"] {
+        let (oldRoot, oldPrefs, oldIDs) = try fixture("v030-" + stage, writerOverride: v030)
+        let oldBase = oldRoot.appendingPathComponent("Data")
+        let oldMarker = try CompatibilityGuard.manifest(at: oldBase)!
+        try expect(oldMarker.lastWriterBuild == 4 && oldMarker.minimumReader == 1, "actual 0.3 writer marker")
+        let planURL = oldBase.appendingPathComponent("Plans/" + oldIDs["plan"]! + ".json")
+        let before = try Data(contentsOf: planURL)
+        if stage != "normal" {
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            child.arguments = ["--upgrade-worker", oldRoot.path, stage]
+            var environment = ProcessInfo.processInfo.environment
+            environment["SAFE_CLEAN_UPGRADE_DEFAULTS"] = suiteIDs.last!
+            child.environment = environment
+            try child.run(); child.waitUntilExit()
+            try expect(child.terminationStatus == 79, "0.3 upgrade interruption at " + stage)
+        }
+        let result = try UpgradeCoordinator(base: oldBase, preferences: oldPrefs).prepare()
+        try expect(result.backup != nil && result.resumed == (stage != "normal"), "0.3 backup and resume")
+        let after = try Data(contentsOf: planURL)
+        try expect(before == after && oldPrefs.excludedAreas == ["Library/Logs"], "0.3 plan bytes and exclusions preserved")
+        let policy = try IgnoreStore(url: oldBase.appendingPathComponent("IgnoreRules.json")).load()
+        try expect(policy.applicationIDs == ["com.fixture.protected"], "0.3 ignores preserved")
+        let journal = OperationStore(directory: oldBase.appendingPathComponent("Operations"))
+        let record = try journal.load(UUID(uuidString: oldIDs["operation"]!)!)
+        let executor = CleaningExecutor(store: journal, service: TestTrash(directory: oldRoot.appendingPathComponent("FixtureTrash")),
+            allowedRoots: [oldRoot.appendingPathComponent("Library/Caches")], trashRoot: oldRoot.appendingPathComponent("FixtureTrash"))
+        _ = try executor.restore(record.id)
+        let restored = try Data(contentsOf: URL(fileURLWithPath: record.source.path))
+        try expect(restored == Data("legacy restorable.data".utf8), "0.3 moved file restores exactly after upgrade")
+        let newMarker = try CompatibilityGuard.manifest(at: oldBase)!
+        try expect(rejected { try CompatibilityGuard.validate(newMarker, reader: 1, build: 4) }, "0.3 guard refuses downgraded writer")
+    }
+    print("PASS: actual published 0.3 writer, three upgrade interruption windows, unchanged plans/preferences/ignores, exact restoration, downgrade guard")
     print("PASS: published 0.2 fixtures, live WAL backup, plan/history/ignore continuity, actual restore, upgrade crash resume, permissions/write failure, ENOSPC, new user and future-version guards")
 }
 

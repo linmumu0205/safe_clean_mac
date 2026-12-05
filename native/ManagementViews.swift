@@ -138,6 +138,15 @@ struct OperationHistoryView: View {
                     .help("刷新历史").disabled(model.planBusy)
             }
             TextField("搜索文件路径", text: $query).textFieldStyle(.roundedBorder)
+            if !model.batchSummaries.isEmpty {
+                Menu("查看已存批次（\(model.batchSummaries.count)）") {
+                    ForEach(model.batchSummaries) { batch in
+                        Button("\(batch.createdAt.formatted()) · \(batch.state.title) · \(batch.counts.total) 项") {
+                            dismiss(); model.openBatch(batch.id)
+                        }
+                    }
+                }.disabled(model.planBusy)
+            }
             if model.previewOnly {
                 Label("界面验收数据 · 文件操作已禁用", systemImage: "testtube.2")
                     .font(.caption).foregroundStyle(.orange)

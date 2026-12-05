@@ -11,7 +11,7 @@ COMMON=(-parse-as-library -O -module-cache-path dist/module-cache
 xcrun swiftc "${COMMON[@]}" dist/Benchmark-baseline-ScanCore.swift native/Tests/Benchmark.swift -o dist/Benchmark-baseline
 xcrun swiftc "${COMMON[@]}" -D BENCHMARK_INDEX native/ScanCore.swift native/CandidateRules.swift \
   native/IgnorePolicy.swift native/PlanStore.swift native/OperationLease.swift native/UpgradeSupport.swift \
-  native/CleaningExecutor.swift native/OperationDatabase.swift native/ScanPreferences.swift native/Tests/Benchmark.swift -o dist/Benchmark-current
+  native/CleaningExecutor.swift native/OperationDatabase.swift native/CleanupBatch.swift native/ScanPreferences.swift native/Tests/Benchmark.swift -o dist/Benchmark-current
 for variant in baseline current; do
   /usr/bin/time -l "dist/Benchmark-$variant" > "dist/validation/$variant-benchmark.txt" 2> "dist/validation/$variant-benchmark-time.txt"
   cat "dist/validation/$variant-benchmark.txt"

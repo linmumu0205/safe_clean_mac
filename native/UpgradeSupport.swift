@@ -17,9 +17,9 @@ enum UpgradeError: Error, LocalizedError {
 }
 
 enum AppDataVersion {
-    static let application = "0.3.0"
-    static let build = 4
-    static let reader = 1
+    static let application = "0.4.0"
+    static let build = 5
+    static let reader = 2
     static let database = 1
 }
 
@@ -272,6 +272,7 @@ struct UpgradeCoordinator {
         }
         _ = try preferences.validatedExcludedAreas()
         _ = try DatabaseUpgrade.inspect(databaseURL, validateRecords: true)
+        files += try BatchStore(directory: base.appendingPathComponent("Operations/Batches")).dataFilesForUpgrade()
         return files
     }
 
@@ -317,15 +318,10 @@ struct UpgradeCoordinator {
             try PrivateDataFile.directory(backupDirectory)
             var hashes: [String: String] = [:]
             for file in files {
-                // Directory enumeration may return /private/var URLs for a /var base.
-                // These are known one-level stores; never derive backup paths by string length.
-                let relative: String
-                if file.lastPathComponent == "IgnoreRules.json" {
-                    relative = "IgnoreRules.json"
-                } else {
-                    guard ["Plans", "Operations"].contains(file.deletingLastPathComponent().lastPathComponent) else { throw UpgradeError.corrupt }
-                    relative = file.deletingLastPathComponent().lastPathComponent + "/" + file.lastPathComponent
-                }
+                let prefix = base.resolvingSymlinksInPath().path + "/"
+                let canonical = file.resolvingSymlinksInPath().path
+                guard canonical.hasPrefix(prefix) else { throw UpgradeError.corrupt }
+                let relative = String(canonical.dropFirst(prefix.count))
                 let data = try Data(contentsOf: file)
                 try PrivateDataFile.write(data, to: backupDirectory.appendingPathComponent(relative))
                 hashes[relative] = digest(data)

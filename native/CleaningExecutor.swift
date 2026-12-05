@@ -68,9 +68,15 @@ struct OperationStore {
     }
 
     func load(_ id: UUID) throws -> FileOperation {
+        guard let record = try find(id) else { throw CocoaError(.fileReadNoSuchFile) }
+        return record
+    }
+
+    func find(_ id: UUID) throws -> FileOperation? {
         try CompatibilityGuard.check(directory.deletingLastPathComponent())
         if FileManager.default.fileExists(atPath: directory.appendingPathComponent("operations.sqlite3").path),
            let record = try OperationDatabase(directory: directory).read(id: id).first { return record }
+        guard try PrivateDataFile.exists(directory.appendingPathComponent(id.uuidString + ".json")) else { return nil }
         return try loadLegacy(id)
     }
 
@@ -193,23 +199,28 @@ struct CleaningExecutor<Service: TrashService> {
         else { throw PlanError.outsideArea }
     }
 
-    func apply(_ source: FileSnapshot) throws -> FileOperation {
+    func apply(_ source: FileSnapshot, id: UUID = UUID(), stage: (CleanupStage) -> Void = { _ in }) throws -> FileOperation {
+        stage(.validating)
         let lease = try OperationLease(directory: store.directory)
         defer { withExtendedLifetime(lease) {} }
         try CompatibilityGuard.check(store.directory.deletingLastPathComponent())
+        guard try store.find(id) == nil else { throw CocoaError(.fileWriteFileExists) }
         try authorize(source)
         try checkCleanupPolicy?(source)
         try source.revalidate()
-        var operation = FileOperation(id: UUID(), createdAt: Date(), source: source, state: .prepared)
+        var operation = FileOperation(id: id, createdAt: Date(), source: source, state: .prepared)
         // A durable intent must exist before any filesystem mutation.
+        stage(.journaling)
         try store.write(operation)
         var moveAttempted = false
         do {
             try source.revalidate()
             try checkCleanupPolicy?(source)
+            stage(.moving)
             moveAttempted = true
             let destination = try service.trash(snapshot: source)
             operation.trashPath = destination.path
+            stage(.committing)
             try store.write(operation)
             let moved = try FileSnapshot.capture(url: destination, root: trashRoot)
             guard source.device == moved.device, source.inode == moved.inode,

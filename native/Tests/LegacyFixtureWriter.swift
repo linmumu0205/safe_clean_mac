@@ -45,5 +45,11 @@ struct LegacyFixtureWriter {
         try JSONEncoder().encode(preferences).write(to: home.appendingPathComponent("FixturePreferences.json"))
         let ids = ["plan": plan.id.uuidString, "operation": record.id.uuidString]
         try JSONEncoder().encode(ids).write(to: home.appendingPathComponent("FixtureIDs.json"))
+        #if FIXTURE_V030
+        var ignores = IgnorePolicy()
+        ignores.applicationIDs = ["com.fixture.protected"]
+        try IgnoreStore(url: base.appendingPathComponent("IgnoreRules.json")).save(ignores)
+        _ = try UpgradeCoordinator(base: base, preferences: ScanPreferences(defaults: defaults)).prepare()
+        #endif
     }
 }

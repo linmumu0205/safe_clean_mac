@@ -74,9 +74,12 @@ struct CandidateIndex: Sendable {
     let contexts: [String: CandidateContext]
     let groups: [AreaResult]
     var categoryGroups: [String: [AreaResult]] = [:]
+    var filesByPath: [String: FileSnapshot] = [:]
+    var paths: Set<String> = []
 
     static func build(results: [AreaResult], home: URL, catalog: [String: AppIdentity]) -> CandidateIndex {
         var contexts: [String: CandidateContext] = [:]
+        var snapshots: [String: FileSnapshot] = [:]
         var groups: [String: AreaResult] = [:]
         var groupedCategories: [String: [String: AreaResult]] = [:]
         var contextCache: [String: CandidateContext] = [:]
@@ -87,6 +90,7 @@ struct CandidateIndex: Sendable {
                 let context = contextCache[cacheKey] ?? CandidateRules.context(file, home: home, catalog: catalog)
                 contextCache[cacheKey] = context
                 contexts[file.path] = context
+                snapshots[file.path] = file
                 let id = context.owner.map { "application:" + $0.id } ?? "application:unknown"
                 // Mutate through the dictionary accessor to avoid copying growing arrays per file.
                 groups[id, default: AreaResult(id: id, path: "")].candidates.append(file)
@@ -104,7 +108,8 @@ struct CandidateIndex: Sendable {
         }
         let sorted = groups.values.map { group -> AreaResult in
             var row = group
-            row.sourceRootCount = Set(group.candidates.map(\.root)).count
+            row.sourceRoots = Set(group.candidates.map(\.root)).sorted()
+            row.sourceRootCount = row.sourceRoots.count
             return row
         }.sorted {
             $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes
@@ -115,7 +120,8 @@ struct CandidateIndex: Sendable {
             for group in dictionary.values {
                 var row = group
                 row.examined = row.eligible
-                row.sourceRootCount = Set(row.candidates.map(\.root)).count
+                row.sourceRoots = Set(row.candidates.map(\.root)).sorted()
+                row.sourceRootCount = row.sourceRoots.count
                 rows.append(row)
             }
             rows.sort { lhs, rhs in
@@ -124,6 +130,7 @@ struct CandidateIndex: Sendable {
             }
             categories[category] = rows
         }
-        return CandidateIndex(contexts: contexts, groups: sorted, categoryGroups: categories)
+        return CandidateIndex(contexts: contexts, groups: sorted, categoryGroups: categories,
+                              filesByPath: snapshots, paths: Set(snapshots.keys))
     }
 }
