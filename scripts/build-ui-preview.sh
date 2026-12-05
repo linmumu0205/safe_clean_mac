@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/dist"
+APP="$OUT/History UI Preview.app"
+mkdir -p "$APP/Contents/MacOS"
+xcrun clang -fobjc-arc -c "$ROOT/native/NativeFileReference.m" -o "$OUT/NativeFileReference-ui.o"
+xcrun swiftc -parse-as-library -O -D SAFE_CLEAN_UI_PREVIEW \
+  -module-cache-path "$OUT/module-cache" \
+  -import-objc-header "$ROOT/native/NativeFileReference.h" "$OUT/NativeFileReference-ui.o" \
+  "$ROOT/native/"*.swift "$ROOT/native/Tests/HistoryPreviewApp.swift" \
+  -o "$APP/Contents/MacOS/SafeCleanMac"
+cp "$ROOT/native/Info.plist" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.linmumu0205.safecleanmac.historypreview' "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName History UI Preview' "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP"
+codesign --verify --strict "$APP"
+printf 'Read-only history UI preview built: %s\n' "$APP"

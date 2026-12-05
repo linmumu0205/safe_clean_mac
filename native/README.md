@@ -1,0 +1,243 @@
+# macOS desktop preview
+
+This native SwiftUI application is a desktop testing milestone.
+It scans, reviews selected files, moves confirmed selections to Trash, and offers
+per-file restoration from operation history. The Python and shell tools remain
+separate legacy implementations and are not invoked by this application.
+
+## Build
+
+The project icon is generated artwork stored in `Assets/AppIcon-source.png`.
+`scripts/build-icons.sh` creates the full `.icns` representation set and packaging
+embeds it in the app resources. Design prompts and provenance are documented in
+`Assets/README.md`. A 64-pixel rendering and the live sidebar icon were inspected.
+
+On an Apple Silicon Mac with Apple Command Line Tools installed:
+
+```bash
+bash scripts/build-macos.sh
+```
+
+Outputs in `dist/`:
+
+- `Safe Clean Mac.app`
+- `SafeCleanMac-0.2.0-preview-arm64.dmg`
+
+The DMG contains the app and a shortcut to Applications. The application
+requires macOS 13 or later and does not require Python or a local web server.
+The default build targets Apple Silicon.
+
+Set `SAFE_CLEAN_ARCH=x86_64` to cross-build a separate Intel package. An Intel
+package build does not prove Intel runtime compatibility; that still needs a
+real Intel test machine.
+
+## Distribution status
+
+The build uses an ad hoc signature for local testing. It is not a Developer ID
+signed or Apple-notarized public release. Gatekeeper behavior on a downloaded
+copy is not equivalent to launching a locally built app.
+
+## Release tooling
+
+The default `--preview` build uses an ad hoc signature. To prepare a signed,
+notarized package after configuring a Developer ID Application certificate and
+a `notarytool` Keychain profile:
+
+```bash
+SAFE_CLEAN_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
+SAFE_CLEAN_NOTARY_PROFILE='safe-clean-notary' \
+bash scripts/build-macos.sh --release
+```
+
+The release path signs with hardened runtime, submits the signed DMG, requires
+an Accepted result, staples and validates the ticket, then emits a SHA-256 file.
+Credentials stay in Keychain. A timeout is not a rejection: inspect the recorded
+submission in Apple's service before submitting again. This release path has
+not been exercised with real credentials on this machine.
+
+Verify package layout and embedded app integrity without installing it:
+
+```bash
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.2.0-preview-arm64.dmg
+```
+
+The verifier mounts read-only and checks the app executable, plist, signature
+integrity, and Applications shortcut, then unmounts. It does not launch the app
+or establish Gatekeeper acceptance. `.github/workflows/macos.yml` runs core
+tests, preview packaging, and this verifier; it uploads a testing artifact, not
+a GitHub Release. Hosted CI has not run until these changes are pushed.
+
+An optional second argument copies the app to a separate installation directory,
+refuses to overwrite an existing app, and verifies the copied bundle against the
+mounted original:
+
+```bash
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.2.0-preview-arm64.dmg dist/install-test
+```
+
+On the development Mac, a copy from the DMG was verified and successfully opened
+after ejecting the image and quitting the original build-directory application.
+This is local installation-copy validation, not a clean-machine or downloaded
+Gatekeeper acceptance test. The CI workflow checks copying but does not run GUI
+automation.
+
+## Scan semantics
+
+The desktop UI uses a persistent sidebar, summary counters, searchable category
+filters, and per-area file review. Scope and operation-history sheets share the
+same typography, spacing and adaptive accent color. Management UI is separated
+into `ManagementViews.swift`; formatting and shared states live in
+`Presentation.swift`. Scope category filtering, excluded-only empty results,
+history empty states, and history Escape-to-close were verified in the real app.
+Populated history was verified separately in dark and light appearance using
+four clearly labeled read-only fixtures, including long paths and interrupted
+records. Restorable and attention filters produced the expected one/two rows.
+
+To build the isolated history UI checker:
+
+```bash
+bash scripts/build-ui-preview.sh
+```
+
+Open `dist/History UI Preview.app`. This executable has a separate bundle ID,
+labels its data as fixtures, and disables all model file operations at compile
+time. Its source and fixture entry point are excluded from production packaging.
+The appearance toggle affects only that checker, not system preferences.
+
+- Automatically discover known cache/log roots and container cache roots.
+- Keep the age threshold conservative: 30, 60, or 90 days.
+- Report file counts and logical bytes, sorted by candidate bytes per area.
+- Reject roots redirected by symbolic links; skip symbolic links during scans.
+- Show partial results on access errors or cancellation.
+- Save excluded scan areas in application preferences. Exclusions also prevent
+  cleanup from an older scan result; they do not block restoration of files
+  already moved to Trash. Use the Scan Scope window to change included areas.
+- Age eligibility does not establish that a file is safe to remove.
+- Logical file sizes do not predict actual APFS space recovery.
+- Candidates carry device/inode, size, and nanosecond modification/change time
+  snapshots. Revalidation rejects changed or redirected files. These checks
+  alone do not make a later path-based move race-free.
+
+## Saved scan plans
+
+The desktop window can save a scan plan and revalidate the most recent saved
+plan, including after restarting the app. Plans live in
+`~/Library/Application Support/Safe Clean Mac/Plans/`. They contain local paths
+and metadata; plan files have owner-only read/write permissions. Saving a plan
+does not clean anything or authorize later deletion.
+
+Plans currently use versioned JSON files. Publishing is atomic and refuses to
+overwrite an existing ID. A corrupt history file is reported as a read failure.
+The desktop review sheet shows up to 300 matching files, with path search and
+explicit checkboxes. Selections start empty. Cleanup requires confirmation.
+Operation history supports per-file restoration. New operation records use
+SQLite transactions in `Operations/operations.sqlite3`, with WAL, FULL
+synchronization, and macOS fullfsync enabled. The database is owner-readable and
+owner-writable only. Legacy JSON records remain readable and are not deleted;
+SQLite updates take precedence by operation ID. Scan plans themselves still use
+JSON. The saved-plan browser lists metadata without retaining all candidate arrays
+in memory. Loading a plan rechecks identity, age, current allowlisted areas and
+exclusions before rebuilding actionable results. It does not execute cleanup.
+Core tests cover metadata listing, valid rehydration, changed files, out-of-scope
+files and age eligibility. A real saved plan was loaded read-only in the GUI:
+46,893 candidates passed, four were skipped, and the browser returned to results.
+
+Cleanup now presents a per-file result report and removes successfully handled
+candidates from current scan counts/bytes. Core tests verify count updates and
+unknown-path handling. All-success and partial-failure report layouts were
+inspected in the isolated read-only UI checker, without cleaning real files.
+
+Cleanup, restore and interruption reconciliation also hold a shared per-store
+process lock. Concurrent windows/processes receive a busy error before mutation.
+The lock uses a non-symlink regular file owned by the current user; its mere
+presence does not mean an operation is active. The OS releases the descriptor
+lock on process exit. Tests cover concurrent acquisition refusal, release and
+reacquisition, blocked mutation, and recovery after subprocess abrupt exit.
+
+## Execution engine status
+
+`CleaningExecutor.swift` now provides per-file operation journals, root checks,
+immediate snapshot revalidation, a native Trash adapter, and restoration that
+refuses occupied destinations. State is written before filesystem mutation.
+Prepared/restoring records can indicate interruption and must not be retried
+blindly. Trash snapshots reject modified files on restoration.
+
+Tests inject a temporary trash directory and never trash existing user files.
+`bash scripts/test-native.sh --system-trash` additionally exercises the native
+Trash adapter with a newly created disposable fixture and restores its content.
+Native cleanup and restore source URLs are retained as Objective-C file
+reference objects inside a small bridge (`NativeFileReference.h/.m`). The bridge
+checks identity against an open file descriptor and avoids Swift URL bridging
+before invoking Foundation. References live only for one operation and are never
+persisted. Tests rename a selected file and place a replacement at its old path:
+native movement and system Trash preserve the selected identity and leave the
+replacement untouched. A descriptor-relative destination experiment passes
+temporary-directory tests but failed a system Trash restoration with EPERM on
+this machine. It is kept as test-only experimental code and is not used by the
+application restore flow. Production restoration retains Foundation's native
+move API, with pre/post identity checks and destination collision refusal.
+Restoration target-parent changes and in-place content writes still require
+further hardening.
+Process-interrupted moves and restores can be reconciled by identity.
+When the destination was not journaled, recovery inspects only immediate Trash
+children, caps inspection at 10,000 items, and requires a unique device/inode,
+size, and modification-time match with an absent source. Known Trash snapshots
+are revalidated before reuse. Ambiguous records remain blocked for manual
+inspection; no automatic filesystem mutation happens during reconciliation.
+These tests model process interruption, not power-loss durability.
+
+The initial Swift-only file-reference experiment was reverted after a bridged
+URL became path based. The retained Objective-C implementation replaces that
+experiment and passes shared-bridge and native Trash tests. This is not a claim
+of immunity to every concurrent filesystem mutation.
+
+The core suite also starts five independent subprocesses. Each exits immediately
+with a live SQLite connection/WAL at a specific mutation boundary. The parent
+reopens the journal, reconciles the operation, and checks exact fixture content
+and absence of stranded files. Covered boundaries are prepared intent, move
+before destination logging, destination logging before completion, restore intent,
+and restore completion before final logging. These are deterministic abrupt-exit
+tests, not physical power-cut tests or SIGKILL stress tests.
+
+## Core validation
+
+```bash
+bash scripts/test-native.sh
+```
+
+The tests use disposable temporary files. They cover allowlisted root discovery,
+age filtering, symlink exclusion, snapshot serialization, changed/replaced files,
+symlink replacement, redirected roots, cancellation, plan persistence,
+reloading history, exclusive saves, and private file permissions.
+
+Desktop directory enumeration runs synchronously on a utility work queue with a
+lock-protected explicit cancellation token. A generation ID rejects stale scan
+callbacks after a restart. Progress sends
+only counters to the main queue; candidate arrays are transferred on completion.
+Tests cancel an active 1,200-file scan after a progress callback and verify that
+the partial result stops early while a full run retains every candidate.
+Desktop checks verified two consecutive start/stop cycles after this scheduling
+change. File review checks covered empty default selection, selected-byte totals,
+clear selection, search, name sorting, and increasing the displayed batch from
+300 to 600. No real files were cleaned during these UI checks. Individual OS filesystem calls still
+cannot be forcibly cancelled mid-call.
+
+## Remaining release work
+
+1. Scanning and identity checks are now independent source modules, tested
+   without launching the GUI. A package/project target structure is still pending.
+2. File identity snapshots and SQLite operation journals are implemented;
+   scan plans still use versioned JSON. Plan browsing and revalidation are implemented;
+   continue corruption and migration coverage as schemas evolve.
+3. Selected-item cleanup, native Trash, collision refusal and process-interruption
+   reconciliation are implemented. Harden concurrent path replacement before
+   treating this as a public stable release.
+4. Continue inaccessible-directory, large-tree and concurrent-mutation testing.
+   Existing tests cover symlink replacement, duplicate execution, restore
+   conflicts, corrupt databases and five subprocess exit windows.
+5. Application identity assets are integrated; continue accessibility verification, desktop UI tests,
+   Intel builds if supported, and clean-machine installation tests.
+6. Configure Developer ID signing, notarization, stapling, and release automation.
+
+This remains a local testing build. Public release still requires the remaining
+recovery, concurrency, installation, accessibility, and signing checks.

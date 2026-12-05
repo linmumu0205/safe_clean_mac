@@ -1,0 +1,32 @@
+name: macOS desktop checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Core behavior and recovery tests
+        run: bash scripts/test-native.sh
+      - name: Build local testing DMG
+        run: bash scripts/build-macos.sh --preview
+      - name: Verify icon representations
+        run: xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
+      - name: Verify mounted app
+        run: bash scripts/verify-dmg.sh dist/SafeCleanMac-0.2.0-preview-arm64.dmg dist/ci-install
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SafeCleanMac-testing-arm64
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
