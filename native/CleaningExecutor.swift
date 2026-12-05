@@ -42,6 +42,7 @@ struct OperationStore {
     }
 
     func recent() throws -> [FileOperation] {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         let legacy = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
@@ -62,10 +63,12 @@ struct OperationStore {
     }
 
     func write(_ operation: FileOperation) throws {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
         try OperationDatabase(directory: directory).write(operation)
     }
 
     func load(_ id: UUID) throws -> FileOperation {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
         if FileManager.default.fileExists(atPath: directory.appendingPathComponent("operations.sqlite3").path),
            let record = try OperationDatabase(directory: directory).read(id: id).first { return record }
         return try loadLegacy(id)
@@ -111,6 +114,7 @@ struct CleaningExecutor<Service: TrashService> {
     let service: Service
     let allowedRoots: [URL]
     let trashRoot: URL
+    var checkCleanupPolicy: ((FileSnapshot) throws -> Void)? = nil
 
     private func absent(_ path: String) -> Bool {
         var value = stat()
@@ -126,6 +130,7 @@ struct CleaningExecutor<Service: TrashService> {
     func reconcile(_ id: UUID) throws -> FileOperation {
         let lease = try OperationLease(directory: store.directory)
         defer { withExtendedLifetime(lease) {} }
+        try CompatibilityGuard.check(store.directory.deletingLastPathComponent())
         var operation = try store.load(id)
         try authorize(operation.source)
         guard operation.state == .prepared || operation.state == .restoring else { return operation }
@@ -191,7 +196,9 @@ struct CleaningExecutor<Service: TrashService> {
     func apply(_ source: FileSnapshot) throws -> FileOperation {
         let lease = try OperationLease(directory: store.directory)
         defer { withExtendedLifetime(lease) {} }
+        try CompatibilityGuard.check(store.directory.deletingLastPathComponent())
         try authorize(source)
+        try checkCleanupPolicy?(source)
         try source.revalidate()
         var operation = FileOperation(id: UUID(), createdAt: Date(), source: source, state: .prepared)
         // A durable intent must exist before any filesystem mutation.
@@ -199,6 +206,7 @@ struct CleaningExecutor<Service: TrashService> {
         var moveAttempted = false
         do {
             try source.revalidate()
+            try checkCleanupPolicy?(source)
             moveAttempted = true
             let destination = try service.trash(snapshot: source)
             operation.trashPath = destination.path
@@ -223,6 +231,7 @@ struct CleaningExecutor<Service: TrashService> {
     func restore(_ id: UUID) throws -> FileOperation {
         let lease = try OperationLease(directory: store.directory)
         defer { withExtendedLifetime(lease) {} }
+        try CompatibilityGuard.check(store.directory.deletingLastPathComponent())
         var operation = try store.load(id)
         try authorize(operation.source)
         guard operation.state == .trashed, let snapshot = operation.trashSnapshot,

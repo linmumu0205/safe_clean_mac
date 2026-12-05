@@ -17,6 +17,14 @@ test -x "$APP/Contents/MacOS/SafeCleanMac"
 test -s "$APP/Contents/Resources/AppIcon.icns"
 test "$(readlink "$MOUNT/Applications")" == /Applications
 plutil -lint "$APP/Contents/Info.plist"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+if [[ -n "${SAFE_CLEAN_EXPECTED_VERSION:-}" ]]; then
+  test "$VERSION" == "$SAFE_CLEAN_EXPECTED_VERSION"
+fi
+printf 'Mounted app version: %s\n' "$VERSION"
+BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+if [[ -n "${SAFE_CLEAN_EXPECTED_BUILD:-}" ]]; then test "$BUILD" == "$SAFE_CLEAN_EXPECTED_BUILD"; fi
+printf 'Mounted app build: %s\n' "$BUILD"
 codesign --verify --deep --strict "$APP"
 if [[ -n "$INSTALL_ROOT" ]]; then
   mkdir -p "$INSTALL_ROOT"

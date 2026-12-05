@@ -21,9 +21,19 @@ struct TestTrash: TrashService {
 @main
 struct CoreTests {
     static func main() async throws {
+        setbuf(stdout, nil)
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--upgrade-worker" {
+            try upgradeCrashWorker(root: URL(fileURLWithPath: CommandLine.arguments[2]), stage: CommandLine.arguments[3])
+            return
+        }
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--crash-worker" {
             try crashWorker(root: URL(fileURLWithPath: CommandLine.arguments[2]), stage: CommandLine.arguments[3])
             return
+        }
+        if let path = ProcessInfo.processInfo.environment["SAFE_CLEAN_INFO_PLIST"] {
+            let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: path)), format: nil) as! [String: Any]
+            try expect(info["CFBundleShortVersionString"] as? String == AppDataVersion.application &&
+                       info["CFBundleVersion"] as? String == String(AppDataVersion.build), "runtime and package versions agree")
         }
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
@@ -351,6 +361,8 @@ struct CoreTests {
             try returnSnapshot.operationReference().move(to: renamedNative.path)
             print("PASS: native reference Trash after same-path replacement, fixture returned")
         }
+        try runPolicyTests(home: home)
+        try runUpgradeTests(home: home)
         try runCrashTests(home: home)
         print("PASS: discovery, filtering, snapshots, mutations, cancellation, plan persistence, history, permissions")
         print("PASS: journal, trash/restore, duplicates, collision, authority, modified trash, write failure")

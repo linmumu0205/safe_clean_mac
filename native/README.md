@@ -21,7 +21,7 @@ bash scripts/build-macos.sh
 Outputs in `dist/`:
 
 - `Safe Clean Mac.app`
-- `SafeCleanMac-0.2.0-preview-arm64.dmg`
+- `SafeCleanMac-0.3.0-preview-arm64.dmg`
 
 The DMG contains the app and a shortcut to Applications. The application
 requires macOS 13 or later and does not require Python or a local web server.
@@ -32,6 +32,29 @@ package build does not prove Intel runtime compatibility; that still needs a
 real Intel test machine.
 
 ## Distribution status
+
+Build 4 introduces `UpgradeSupport.swift`: application/build/data versions are
+separate; startup validates existing JSON, preferences and SQLite payloads under
+the operation lease, backs up known data before adoption, then registers database
+`user_version=1` transactionally. Existing payload/plan schema v1 is unchanged.
+SQLite online backup captures committed WAL records; the backup is converted to
+a standalone DELETE-journal database. Private backup manifests carry SHA-256.
+An atomic pending marker blocks ordinary store access until migration completes.
+Interrupted preparation verifies and reuses its backup. Unknown reader/writer or
+database versions are refused, never reset. UI gating supplements store/executor
+guards; it does not replace them.
+
+The released 0.2 binary and earlier build 3 have no compatibility protocol.
+The new code cannot stop those binaries from writing after a shared lock is
+released. Users must quit old versions before upgrading; downgrade is unsupported.
+Backups contain metadata/records, not trashed file bytes, and are never restored
+over live history automatically. See [upgrade guide](../UPGRADE.md).
+
+Core tests compile a fixture writer against pinned published commit `0c6f5a4`,
+then validate old plans, mixed SQLite/JSON history, restoration, live WAL backup,
+three subprocess abrupt-exit stages, write/space failure injection, tampered
+backups and future-version refusal. Preferences are exported from the old writer
+and imported into an isolated suite, not assumed shared across CLI processes.
 
 The build uses an ad hoc signature for local testing. It is not a Developer ID
 signed or Apple-notarized public release. Gatekeeper behavior on a downloaded
@@ -58,7 +81,7 @@ not been exercised with real credentials on this machine.
 Verify package layout and embedded app integrity without installing it:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.2.0-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.3.0-preview-arm64.dmg
 ```
 
 The verifier mounts read-only and checks the app executable, plist, signature
@@ -72,7 +95,7 @@ refuses to overwrite an existing app, and verifies the copied bundle against the
 mounted original:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.2.0-preview-arm64.dmg dist/install-test
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.3.0-preview-arm64.dmg dist/install-test
 ```
 
 On the development Mac, a copy from the DMG was verified and successfully opened
@@ -82,6 +105,43 @@ Gatekeeper acceptance test. The CI workflow checks copying but does not run GUI
 automation.
 
 ## Scan semantics
+
+### 0.3.0 explainable review
+
+`CandidateRules.swift` contains versioned local explanations and conservative
+ownership matching. `ApplicationCatalog.swift` discovers app metadata on a worker;
+SwiftUI rendering does not enumerate apps. `CandidateIndex` caches explanations
+by exact root/directory and precomputes application/category groups. Unknown owners
+remain explicitly unknown; a missing installed app is not orphan evidence.
+
+`IgnorePolicy.swift` owns versioned `IgnoreRules.json`, component-boundary matching,
+private persistence and corruption refusal. Policy updates share the operations
+lease with cleanup. Existing UserDefaults area exclusions are retained and
+validated. Scan and saved-plan review use current policy; cleanup reloads it
+inside the operation lease, including immediately before moving. Restoration
+does not consult cleanup ignores. Removing an ignore never selects files.
+
+`CandidateModel.swift` prepares filtered results and cached grouping off-main,
+and prunes protected selections. `CandidateViews.swift` provides application
+grouping, explanation/action sheets and ignore management. A uniform app glyph
+is intentional, not an unimplemented icon lookup. The plan schema remains v1:
+ownership is derived on load, not trusted as stored authorization.
+
+```bash
+bash scripts/test-model.sh
+bash scripts/benchmark-native.sh
+```
+
+Model tests compile with `SAFE_CLEAN_UI_PREVIEW`, use in-memory fixtures and never
+enable filesystem actions. The visual checker uses the same flag and a separate
+bundle ID; ignore changes affect its in-memory fixtures only. Developer preview
+sources are not part of the production app build.
+
+Benchmark logs are written under `dist/validation/`; real user paths are not
+included. It compares 10,000 temporary files with published commit `0c6f5a4`.
+Application metadata is injected, so this does not measure discovery of installed
+apps, real-world permission failures or cold-disk performance. See
+`../VALIDATION_V0.3.0.md` for measured results and remaining limitations.
 
 The desktop UI uses a persistent sidebar, summary counters, searchable category
 filters, and per-area file review. Scope and operation-history sheets share the
@@ -99,7 +159,7 @@ To build the isolated history UI checker:
 bash scripts/build-ui-preview.sh
 ```
 
-Open `dist/History UI Preview.app`. This executable has a separate bundle ID,
+Open `dist/Safe Clean UI Preview.app`. This executable has a separate bundle ID,
 labels its data as fixtures, and disables all model file operations at compile
 time. Its source and fixture entry point are excluded from production packaging.
 The appearance toggle affects only that checker, not system preferences.

@@ -28,7 +28,7 @@ struct CleaningPlan: Codable, Identifiable, Sendable {
         return PlanVerification(valid: valid, rejected: rejected)
     }
 
-    func review(allowedAreas: [ScanArea]) -> PlanReview {
+    func review(allowedAreas: [ScanArea], permits: (FileSnapshot) -> Bool = { _ in true }) -> PlanReview {
         var byRoot: [String: ScanArea] = [:]
         for area in allowedAreas { byRoot[area.url.standardizedFileURL.path] = area }
         var groups: [String: [FileSnapshot]] = [:]
@@ -36,7 +36,7 @@ struct CleaningPlan: Codable, Identifiable, Sendable {
         let cutoff = Date().addingTimeInterval(-Double(days) * 86400).timeIntervalSince1970
         for file in files {
             let modified = Double(file.modifiedSeconds) + Double(file.modifiedNanos) / 1_000_000_000
-            guard let area = byRoot[file.root], modified < cutoff, (try? file.revalidate()) != nil else {
+            guard let area = byRoot[file.root], permits(file), modified < cutoff, (try? file.revalidate()) != nil else {
                 skipped += 1
                 continue
             }
@@ -83,6 +83,11 @@ struct PlanStore: Sendable {
     }
 
     func save(_ plan: CleaningPlan) throws -> URL {
+        let base = directory.deletingLastPathComponent()
+        try CompatibilityGuard.check(base)
+        let lease = try OperationLease(directory: base.appendingPathComponent("Operations"))
+        defer { withExtendedLifetime(lease) {} }
+        try CompatibilityGuard.check(base)
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
@@ -102,6 +107,7 @@ struct PlanStore: Sendable {
     }
 
     func load(id: UUID) throws -> CleaningPlan {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
         let source = directory.appendingPathComponent(id.uuidString + ".json")
         guard source.standardizedFileURL.path == source.resolvingSymlinksInPath().path
         else { throw PlanError.redirectedPath }
@@ -113,6 +119,7 @@ struct PlanStore: Sendable {
     }
 
     func recent() throws -> [CleaningPlan] {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
@@ -125,6 +132,7 @@ struct PlanStore: Sendable {
     }
 
     func summaries() throws -> [PlanSummary] {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }

@@ -5,7 +5,7 @@ import SwiftUI
 struct HistoryPreviewApp: App {
     @StateObject private var model: ScanModel
     @State private var lightMode = false
-    @State private var screen = "history"
+    @State private var screen = "applications"
     init() {
         let model = ScanModel()
         let fixtures: [(String, OperationState, Int64, String?)] = [
@@ -22,23 +22,52 @@ struct HistoryPreviewApp: App {
             return FileOperation(id: UUID(), createdAt: Date().addingTimeInterval(-Double(index) * 3600),
                 source: source, state: fixture.1, message: fixture.3)
         }
+        let home = URL(fileURLWithPath: "/UI-Preview")
+        model.excludedAreas = []
+        model.catalog = ["com.fixture.editor": AppIdentity(id: "com.fixture.editor", name: "示例编辑器 · 很长的应用名称用于布局验收", appPath: nil)]
+        let groups: [(String, [String])] = [
+            ("Library/Caches", ["com.fixture.editor/Cache/session.data", "unknown/content.data"]),
+            ("Library/Logs", ["com.fixture.editor/logs/report.log"]),
+            ("Library/Developer/Xcode/DerivedData", ["Fixture/build.data"])
+        ]
+        model.results = groups.map { root, names in
+            var row = AreaResult(id: root, path: home.appendingPathComponent(root).path)
+            row.candidates = names.enumerated().map { index, name in
+                FileSnapshot(path: home.appendingPathComponent(root + "/" + name).path,
+                    root: row.path, device: 0, inode: UInt64(index), size: 42_000_000,
+                    modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+            }
+            row.eligible = names.count; row.examined = names.count
+            row.bytes = row.candidates.reduce(0) { $0 + $1.size }
+            row.incomplete = root == "Library/Logs"
+            return row
+        }
+        model.rawResults = model.results
+        model.candidateIndex = CandidateIndex.build(results: model.results, home: home, catalog: model.catalog)
+        model.current = "只读合成夹具 · 不操作真实文件"
+        model.upgradeStatus = "验收夹具 · 数据兼容检查通过"
         _model = StateObject(wrappedValue: model)
     }
     var body: some Scene {
-        WindowGroup("History UI Preview") {
+        WindowGroup("Safe Clean UI Preview") {
             VStack(spacing: 0) {
                 HStack {
                     Label("只读界面验收", systemImage: "testtube.2")
                     Spacer()
                     Picker("页面", selection: $screen) {
+                        Text("应用分组").tag("applications")
+                        Text("配置错误").tag("error")
+                        Text("升级阻断").tag("upgrade")
                         Text("历史").tag("history")
                         Text("全部完成").tag("success")
                         Text("部分完成").tag("partial")
-                    }.pickerStyle(.segmented).frame(width: 270)
+                    }.pickerStyle(.segmented).frame(width: 500)
                     Toggle("浅色外观", isOn: $lightMode).toggleStyle(.switch).controlSize(.small)
                 }.padding(.horizontal, 24).padding(.vertical, 12)
                 Divider()
-                if screen == "history" {
+                if screen == "applications" || screen == "error" || screen == "upgrade" {
+                    MainView(model: model)
+                } else if screen == "history" {
                     OperationHistoryView(model: model)
                 } else {
                     ActionReportView(report: ActionReport(moved: ["/UI-Preview/completed.data"],
@@ -50,6 +79,10 @@ struct HistoryPreviewApp: App {
                         ]))
                 }
             }.preferredColorScheme(lightMode ? .light : .dark)
+                .onChange(of: screen) { value in
+                    model.policyError = value == "error" ? IgnoreError.corrupt.localizedDescription : ""
+                    model.upgradeError = value == "upgrade" ? UpgradeError.incompatible.localizedDescription : ""
+                }
         }
     }
 }

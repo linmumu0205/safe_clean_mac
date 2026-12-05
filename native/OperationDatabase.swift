@@ -8,6 +8,9 @@ final class OperationDatabase {
 
     init(directory: URL) throws {
         let fm = FileManager.default
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
+        let databaseURL = directory.appendingPathComponent("operations.sqlite3")
+        let existingVersion = try DatabaseUpgrade.inspect(databaseURL)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("operations.sqlite3")
@@ -31,6 +34,7 @@ final class OperationDatabase {
             try execute("PRAGMA synchronous=FULL")
             try execute("PRAGMA fullfsync=ON")
             try execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
+            if existingVersion == nil { try execute("PRAGMA user_version=1") }
         } catch {
             sqlite3_close(db)
             isOpen = false

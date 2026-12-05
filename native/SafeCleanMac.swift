@@ -24,7 +24,18 @@ final class ScanModel: ObservableObject {
     @Published var availableAreas: [ScanArea] = []
     @Published var discovering = false
     @Published var excludedAreas = ScanPreferences(defaults: .standard).excludedAreas
-    private var scanDays = 30
+    @Published var candidateIndex = CandidateIndex(contexts: [:], groups: [])
+    @Published var ignorePolicy = IgnorePolicy()
+    @Published var policyError = ""
+    @Published var policyRevision = UUID()
+    @Published var selectedPaths = Set<String>()
+    @Published var storageReady = false
+    @Published var upgradeError = ""
+    @Published var upgradeStatus = "等待数据兼容检查"
+    var storageBlocked: Bool { (!previewOnly && !storageReady) || !upgradeError.isEmpty }
+    var rawResults: [AreaResult] = []
+    var catalog: [String: AppIdentity] = [:]
+    var scanDays = 30
     private var interrupted = false
     private var cancellation: ScanCancellation?
     private var scanGeneration = UUID()
@@ -33,8 +44,11 @@ final class ScanModel: ObservableObject {
 
     func start() {
         guard !previewOnly else { return }
-        guard !running, !planBusy else { return }
+        guard !running, !planBusy, !storageBlocked else { return }
         results = []
+        rawResults = []
+        selectedPaths = []
+        candidateIndex = CandidateIndex(contexts: [:], groups: [])
         planStatus = ""
         scanDays = days
         interrupted = false
@@ -47,11 +61,25 @@ final class ScanModel: ObservableObject {
         scanGeneration = generation
         let exclusions = excludedAreas
         DispatchQueue.global(qos: .utility).async {
+            let policy: CandidatePolicy
+            do {
+                try CompatibilityGuard.check(PlanStore.application.directory.deletingLastPathComponent())
+                policy = CandidatePolicy(ignores: try IgnoreStore.application.load(),
+                    excludedAreas: try ScanPreferences(defaults: .standard).validatedExcludedAreas(),
+                    home: FileManager.default.homeDirectoryForCurrentUser, catalog: ApplicationCatalog.discover())
+            } catch {
+                DispatchQueue.main.async {
+                    self.policyError = error.localizedDescription
+                    self.running = false; self.stopping = false; self.cancellation = nil
+                }
+                return
+            }
             let areas = Scanner.areas(home: FileManager.default.homeDirectoryForCurrentUser,
                                       cancelled: { token.isCancelled })
             DispatchQueue.main.async {
                 guard self.scanGeneration == generation else { return }
                 self.availableAreas = areas
+                self.catalog = policy.catalog
             }
             for area in areas where !exclusions.contains(area.id) {
                 if token.isCancelled { break }
@@ -60,7 +88,7 @@ final class ScanModel: ObservableObject {
                     self.current = area.id
                 }
                 let result = Scanner.scan(area: area, cutoff: cutoff,
-                                          cancelled: { token.isCancelled }) { snapshot in
+                                          cancelled: { token.isCancelled }, permits: policy.permits) { snapshot in
                     DispatchQueue.main.async {
                         guard self.scanGeneration == generation, self.running, !self.stopping else { return }
                         self.receive(snapshot)
@@ -78,6 +106,8 @@ final class ScanModel: ObservableObject {
                 self.running = false
                 self.stopping = false
                 self.cancellation = nil
+                self.rawResults = self.results
+                self.refreshCandidates()
             }
         }
     }
@@ -91,7 +121,7 @@ final class ScanModel: ObservableObject {
 
     func discoverAreas() {
         guard !previewOnly else { return }
-        guard !discovering else { return }
+        guard !discovering, !storageBlocked else { return }
         discovering = true
         Task {
             availableAreas = await Task.detached {
@@ -103,26 +133,44 @@ final class ScanModel: ObservableObject {
 
     func setIncluded(_ included: Bool, area: ScanArea) {
         guard !previewOnly else { return }
-        guard !running, !planBusy else { return }
-        if included { excludedAreas.remove(area.id) } else { excludedAreas.insert(area.id) }
-        ScanPreferences(defaults: .standard).excludedAreas = excludedAreas
+        guard !running, !planBusy, !storageBlocked, policyError.isEmpty else { return }
+        do {
+            let lease = try OperationLease(directory: OperationStore.application.directory)
+            defer { withExtendedLifetime(lease) {} }
+            try CompatibilityGuard.check(PlanStore.application.directory.deletingLastPathComponent())
+            let preferences = ScanPreferences(defaults: .standard)
+            var current = try preferences.validatedExcludedAreas()
+            if included { current.remove(area.id) } else { current.insert(area.id) }
+            preferences.excludedAreas = current
+            excludedAreas = current
+            refreshCandidates()
+        } catch { planStatus = "扫描范围未更改：\(error.localizedDescription)" }
     }
 
-    nonisolated private static func executor(respectExclusions: Bool = false) -> CleaningExecutor<SystemTrash> {
+    nonisolated static func executor(respectExclusions: Bool = false, catalog: [String: AppIdentity] = [:]) -> CleaningExecutor<SystemTrash> {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return CleaningExecutor(store: .application, service: SystemTrash(),
+        var executor = CleaningExecutor(store: .application, service: SystemTrash(),
             allowedRoots: Scanner.areas(home: home)
                 .filter { !respectExclusions || ScanPreferences(defaults: .standard).includes($0) }.map { $0.url },
             trashRoot: home.appendingPathComponent(".Trash"))
+        if respectExclusions {
+            executor.checkCleanupPolicy = { file in
+                let policy = CandidatePolicy(ignores: try IgnoreStore.application.load(),
+                    excludedAreas: try ScanPreferences(defaults: .standard).validatedExcludedAreas(), home: home, catalog: catalog)
+                guard policy.permits(file) else { throw IgnoreError.ignored }
+            }
+        }
+        return executor
     }
 
     func clean(_ files: [FileSnapshot]) {
         guard !previewOnly else { return }
-        guard !running, !planBusy, !files.isEmpty else { return }
+        guard !running, !planBusy, !storageBlocked, policyError.isEmpty, !files.isEmpty else { return }
         planBusy = true
+        let apps = catalog
         Task {
             let report = await Task.detached {
-                let executor = Self.executor(respectExclusions: true)
+                let executor = Self.executor(respectExclusions: true, catalog: apps)
                 var moved: [String] = []
                 var failed: [ActionFailure] = []
                 for file in files {
@@ -135,16 +183,19 @@ final class ScanModel: ObservableObject {
             for index in results.indices {
                 results[index].removeCandidates(paths: movedPaths)
             }
+            for index in rawResults.indices { rawResults[index].removeCandidates(paths: movedPaths) }
+            selectedPaths.subtract(movedPaths)
             results.sort { $0.bytes > $1.bytes }
             planStatus = "已移入废纸篓 \(report.moved.count) 个，未完成 \(report.failures.count) 个"
             planBusy = false
             actionReport = report
+            refreshCandidates()
         }
     }
 
     func refreshHistory() {
         guard !previewOnly else { return }
-        guard !planBusy else { return }
+        guard !planBusy, !storageBlocked else { return }
         planBusy = true
         Task {
             do {
@@ -159,7 +210,7 @@ final class ScanModel: ObservableObject {
 
     func restore(_ id: UUID) {
         guard !previewOnly else { return }
-        guard !planBusy, !running else { return }
+        guard !planBusy, !running, !storageBlocked else { return }
         planBusy = true
         Task {
             do {
@@ -173,7 +224,7 @@ final class ScanModel: ObservableObject {
 
     func savePlan() {
         guard !previewOnly else { return }
-        guard !running, !planBusy, !results.isEmpty else { return }
+        guard !running, !planBusy, !storageBlocked, !results.isEmpty else { return }
         let plan = CleaningPlan(days: scanDays, results: results, interrupted: interrupted)
         planBusy = true
         Task {
@@ -188,7 +239,7 @@ final class ScanModel: ObservableObject {
 
     func verifyRecentPlan() {
         guard !previewOnly else { return }
-        guard !running, !planBusy else { return }
+        guard !running, !planBusy, !storageBlocked else { return }
         planBusy = true
         Task {
             do {
@@ -204,7 +255,7 @@ final class ScanModel: ObservableObject {
     }
 
     func refreshPlans() {
-        guard !previewOnly, !running, !planBusy else { return }
+        guard !previewOnly, !running, !planBusy, !storageBlocked else { return }
         planBusy = true
         Task {
             do { savedPlans = try await Task.detached { try PlanStore.application.summaries() }.value }
@@ -214,7 +265,7 @@ final class ScanModel: ObservableObject {
     }
 
     func reviewSavedPlan(_ id: UUID) async -> Bool {
-        guard !previewOnly, !running, !planBusy else { return false }
+        guard !previewOnly, !running, !planBusy, !storageBlocked else { return false }
         planBusy = true
         defer { planBusy = false }
             do {
@@ -222,14 +273,20 @@ final class ScanModel: ObservableObject {
                     let plan = try PlanStore.application.load(id: id)
                     let policy = ScanPreferences(defaults: .standard)
                     let areas = Scanner.areas(home: FileManager.default.homeDirectoryForCurrentUser).filter { policy.includes($0) }
-                    return (plan, plan.review(allowedAreas: areas))
+                    let current = CandidatePolicy(ignores: try IgnoreStore.application.load(),
+                        excludedAreas: try policy.validatedExcludedAreas(), home: FileManager.default.homeDirectoryForCurrentUser,
+                        catalog: ApplicationCatalog.discover())
+                    return (plan, plan.review(allowedAreas: areas, permits: current.permits))
                 }.value
                 results = review.areas
+                rawResults = review.areas
+                selectedPaths = []
                 scanDays = plan.days
                 days = plan.days
                 interrupted = plan.partial
                 current = "已载入计划 · \(plan.createdAt.formatted(date: .abbreviated, time: .shortened))"
                 planStatus = "核验通过 \(review.areas.reduce(0) { $0 + $1.eligible }) 个文件，跳过已变化或不在当前范围的 \(review.skipped) 个文件"
+                await updateCandidates()
                 return true
             } catch {
                 planStatus = "计划载入失败：\(error.localizedDescription)"
@@ -251,8 +308,13 @@ struct MainView: View {
     @State private var showHistory = false
     @State private var showScope = false
     @State private var showPlans = false
+    @State private var showIgnores = false
+    @State private var grouping = "applications"
     @State private var query = ""
     @State private var category = ScanCategory.all
+
+    init() {}
+    init(model: ScanModel) { _model = StateObject(wrappedValue: model) }
 
     private var visibleAreas: [AreaResult] {
         model.results.filter {
@@ -276,17 +338,22 @@ struct MainView: View {
                 }.padding(24)
                 Divider()
                 HStack(spacing: 16) {
+                    Picker("查看方式", selection: $grouping) {
+                        Text("按应用").tag("applications"); Text("按区域").tag("areas")
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 160)
                     Picker("分类", selection: $category) {
                         ForEach(ScanCategory.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented).frame(width: 310)
                     Spacer()
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("搜索区域", text: $query).textFieldStyle(.plain)
+                        TextField("搜索应用或区域", text: $query).textFieldStyle(.plain)
                     }.padding(7).frame(width: 200)
                         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 }.padding(.horizontal, 24).padding(.vertical, 14)
-                areaList
+                if grouping == "applications" && !model.results.isEmpty && !model.running {
+                    ApplicationResultsView(model: model, category: category, query: query) { review = $0 }
+                } else { areaList }
                 Divider()
                 footer
             }.background(Color(nsColor: .textBackgroundColor))
@@ -297,6 +364,8 @@ struct MainView: View {
         .sheet(isPresented: $showHistory) { OperationHistoryView(model: model) }
         .sheet(isPresented: $showScope) { ScanScopeView(model: model) }
         .sheet(isPresented: $showPlans) { SavedPlansView(model: model) }
+        .sheet(isPresented: $showIgnores) { IgnoreManagementView(model: model) }
+        .task { model.refreshCandidates() }
     }
 
     private var sidebar: some View {
@@ -321,6 +390,7 @@ struct MainView: View {
                 sideButton("扫描范围", symbol: "slider.horizontal.3") {
                     showScope = true; model.discoverAreas()
                 }
+                sideButton("忽略列表", symbol: "eye.slash") { showIgnores = true }
                 sideButton("操作历史", symbol: "clock.arrow.circlepath") {
                     showHistory = true; model.refreshHistory()
                 }
@@ -335,7 +405,7 @@ struct MainView: View {
             Spacer()
             Label("仅在本机处理", systemImage: "lock.shield")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("0.2.0 · 本地测试版").font(.caption2).foregroundStyle(.tertiary)
+            Text("\(AppDataVersion.application) (\(AppDataVersion.build)) · 本地测试版").font(.caption2).foregroundStyle(.tertiary)
         }.padding(18).frame(width: 188)
             .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -345,7 +415,7 @@ struct MainView: View {
         Button(action: action) {
             Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8).padding(.horizontal, 10).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(disabled || model.running || model.planBusy)
+        }.buttonStyle(.plain).disabled(disabled || model.running || model.planBusy || model.storageBlocked)
     }
 
     private var header: some View {
@@ -368,7 +438,7 @@ struct MainView: View {
                 } else {
                     Button(action: model.start) {
                         Label(model.results.isEmpty ? "开始扫描" : "重新扫描", systemImage: "magnifyingglass")
-                    }.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.planBusy)
+                    }.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.planBusy || model.storageBlocked)
                 }
             }
             HStack {
@@ -423,6 +493,16 @@ struct MainView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !model.upgradeError.isEmpty {
+                Label(model.upgradeError, systemImage: "exclamationmark.lock").foregroundStyle(.orange)
+                Button("重试数据兼容检查") { model.refreshCandidates() }.disabled(model.planBusy || model.running)
+            } else {
+                Text(model.upgradeStatus).font(.caption2).foregroundStyle(.secondary)
+            }
+            if !model.policyError.isEmpty {
+                Label(model.policyError, systemImage: "exclamationmark.shield").foregroundStyle(.orange)
+                Button("重新载入忽略配置") { model.refreshCandidates() }.disabled(model.planBusy || model.running)
+            }
             if !model.planStatus.isEmpty {
                 Text(model.planStatus).font(.callout).textSelection(.enabled)
             }
@@ -438,7 +518,10 @@ struct FileReviewView: View {
     @ObservedObject var model: ScanModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var selected = Set<String>()
+    private var selected: Set<String> {
+        get { model.selectedPaths }
+        nonmutating set { model.selectedPaths = newValue }
+    }
     @State private var confirm = false
     @State private var matching: [FileSnapshot] = []
     @State private var pageSize = 300
@@ -448,17 +531,19 @@ struct FileReviewView: View {
     private var visible: [FileSnapshot] {
         Array(matching.prefix(pageSize))
     }
+    private var candidates: [FileSnapshot] { area.candidates.filter { model.candidateIndex.contexts[$0.path] != nil } }
+    private var selectedHere: [FileSnapshot] { candidates.filter { selected.contains($0.path) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: DesktopStyle.symbol(area.id)).font(.title2).foregroundStyle(DesktopStyle.accent)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(DesktopStyle.name(area.id)).font(.title3.weight(.semibold)).lineLimit(1)
-                    Text(area.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(model.title(for: area)).font(.title3.weight(.semibold)).lineLimit(1)
+                    Text(area.path.isEmpty ? "跨区域聚合 · 保留原始文件路径" : area.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(DesktopStyle.bytes(area.bytes)).font(.title3).monospacedDigit()
+                Text(DesktopStyle.bytes(candidates.reduce(0) { $0 + $1.size })).font(.title3).monospacedDigit()
             }
             HStack {
                 TextField("搜索文件路径", text: $query).textFieldStyle(.roundedBorder)
@@ -473,19 +558,26 @@ struct FileReviewView: View {
                 Button("清除选择") { selected.removeAll() }.disabled(selected.isEmpty || model.planBusy)
             }
             List(visible, id: \.path) { file in
+                HStack {
                 Toggle(isOn: Binding(get: { selected.contains(file.path) }, set: { value in
                     if value { selected.insert(file.path) } else { selected.remove(file.path) }
                 })) {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(URL(fileURLWithPath: file.path).lastPathComponent).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                            Text(file.path.replacingOccurrences(of: area.path + "/", with: ""))
+                            Text(area.path.isEmpty ? file.path : String(file.path.dropFirst(area.path.count + 1)))
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }.help(file.path)
                         Spacer()
                         Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
                     }.padding(.vertical, 5)
                 }.toggleStyle(.checkbox).disabled(model.planBusy)
+                CandidateActionsView(file: file, model: model)
+                }
+            }.overlay {
+                if matching.isEmpty && !loading {
+                    Text("当前列表无可处理候选，请检查搜索条件或忽略规则。").font(.callout).foregroundStyle(.secondary)
+                }
             }
             if visible.count < matching.count {
                 Button("显示更多") { pageSize += 300 }.frame(maxWidth: .infinity)
@@ -495,21 +587,21 @@ struct FileReviewView: View {
                 Button("关闭") { dismiss() }.disabled(model.planBusy)
                 Button { NSWorkspace.shared.open(URL(fileURLWithPath: area.path)) } label: {
                     Label("Finder", systemImage: "folder")
-                }
+                }.disabled(area.path.isEmpty)
                 Spacer()
-                Text(DesktopStyle.bytes(area.candidates.filter { selected.contains($0.path) }.reduce(0) { $0 + $1.size }))
+                Text(DesktopStyle.bytes(selectedHere.reduce(0) { $0 + $1.size }))
                     .font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 Button(role: .destructive) { confirm = true } label: {
-                    Label("移入废纸篓（\(selected.count)）", systemImage: "trash")
-                }.buttonStyle(.borderedProminent).tint(.red).disabled(selected.isEmpty || model.planBusy)
+                    Label("移入废纸篓（\(selectedHere.count)）", systemImage: "trash")
+                }.buttonStyle(.borderedProminent).tint(.red).disabled(candidates.allSatisfy { !selected.contains($0.path) } || model.planBusy || model.storageBlocked || !model.policyError.isEmpty)
             }
             Text(model.planStatus).font(.footnote).lineLimit(3)
         }.padding(24).frame(width: 820, height: 600).tint(DesktopStyle.accent)
-        .task(id: query + "|" + sort) {
+        .task(id: query + "|" + sort + "|" + model.policyRevision.uuidString) {
             loading = true
             let search = query
             let order = sort
-            let candidates = area.candidates
+            let candidates = candidates
             let worker = Task.detached {
                 candidates.filter { search.isEmpty || $0.path.localizedCaseInsensitiveContains(search) }
                     .sorted { order == "size" ? $0.size > $1.size : $0.path.localizedStandardCompare($1.path) == .orderedAscending }
@@ -522,10 +614,11 @@ struct FileReviewView: View {
         }
         .interactiveDismissDisabled(model.planBusy)
         .sheet(item: $model.actionReport, onDismiss: { dismiss() }) { ActionReportView(report: $0) }
-        .confirmationDialog("将选中的 \(selected.count) 个文件移入废纸篓？", isPresented: $confirm) {
+        .confirmationDialog("将当前列表选中的 \(selectedHere.count) 个文件移入废纸篓？", isPresented: $confirm) {
             Button("确认移入废纸篓", role: .destructive) {
-                model.clean(area.candidates.filter { selected.contains($0.path) })
-                selected.removeAll()
+                let files = selectedHere
+                model.clean(files)
+                selected.subtract(files.map(\.path))
             }
         } message: { Text("请先关闭相关应用。已变化的文件会被跳过；恢复时不会覆盖原路径的新文件。") }
     }

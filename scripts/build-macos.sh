@@ -35,7 +35,10 @@ xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macos13.0" \
   "$ROOT/native/ScanCore.swift" "$ROOT/native/FileSnapshot.swift" "$ROOT/native/PlanStore.swift" \
   "$ROOT/native/CleaningExecutor.swift" "$ROOT/native/OperationDatabase.swift" \
   "$ROOT/native/ScanPreferences.swift" \
+  "$ROOT/native/CandidateRules.swift" "$ROOT/native/IgnorePolicy.swift" \
+  "$ROOT/native/ApplicationCatalog.swift" "$ROOT/native/CandidateModel.swift" "$ROOT/native/CandidateViews.swift" \
   "$ROOT/native/OperationLease.swift" \
+  "$ROOT/native/UpgradeSupport.swift" \
   "$ROOT/native/Presentation.swift" \
   "$ROOT/native/ManagementViews.swift" \
   "$ROOT/native/SavedPlansView.swift" \

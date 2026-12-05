@@ -6,17 +6,21 @@
 当前主要使用方式是原生 SwiftUI 桌面应用：扫描已知缓存与日志区域，查看明细，
 手动勾选后移入系统废纸篓，并通过操作历史逐项恢复。
 
-> **当前为 0.2.0 桌面测试版，不是稳定正式版。**
+> **当前源码为 0.3.0 桌面测试版，不是稳定正式版。**
 > 支持 Apple Silicon，要求 macOS 13 或以上。不需要 Python 或 Web 服务。
 > 安装包使用 ad hoc 签名，尚未获得 Developer ID 签名与 Apple 公证。
 > 不承诺绝对不会误删；缓存目录和年龄阈值不能证明文件一定可以清理。
 
+当前预发布版本为 **0.3.0（build 4）**，已加入启动数据兼容检查与迁移前备份。
+从旧版升级请先阅读 [升级与降级限制](UPGRADE.md)，退出全部旧版后再替换应用。
+已发布的旧二进制不认识新版兼容标记，暂不支持降级后继续清理。
+
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/linmumu0205/safe_clean_mac/releases)，
-选择最新桌面 **Pre-release**，下载：
+前往 [0.3.0 预发布页面](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.3.0-preview.1)，
+下载 Apple Silicon 测试包：
 
-- `SafeCleanMac-0.2.0-preview-arm64.dmg`
+- `SafeCleanMac-0.3.0-preview-arm64.dmg`
 - 对应的 `.dmg.sha256` 校验文件（建议核对）
 
 1. 打开 DMG，将 `Safe Clean Mac.app` 拖入 `Applications`。
@@ -27,10 +31,12 @@
 通过 Apple 安全审核。请保留拦截信息，不要关闭 Gatekeeper 或批量移除隔离属性。
 如不接受测试包的分发限制，可先审查源码，再按下方说明本机构建。
 
+0.2.0 旧发布资产保留供核对；其二进制不认识新的兼容标记，不要降级后继续清理。
+
 在终端进入下载目录检查文件完整性：
 
 ```bash
-shasum -a 256 -c SafeCleanMac-0.2.0-preview-arm64.dmg.sha256
+shasum -a 256 -c SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
 ```
 
 显示 `OK` 表示与发布摘要一致，不代表软件已经过 Apple 公证。
@@ -49,6 +55,16 @@ shasum -a 256 -c SafeCleanMac-0.2.0-preview-arm64.dmg.sha256
 6. **必要时恢复**：在“操作历史”筛选可恢复项目并逐个恢复。
    原路径已有文件或校验不一致时会拒绝恢复，不覆盖已有内容。
 
+### 0.3.0 新增：应用归属、说明和忽略
+
+- 在“按应用 / 按区域”间切换，同一应用跨区域聚合，保留原路径和选择状态。
+- 未识别内容进入“归属未确认”，不推断为无用残留；应用图标采用统一回退图标。
+- 点击文件旁“说明与操作”，核对归属依据、置信度、候选规则和处理影响。
+- 点击“以后忽略此应用”或“忽略所在子目录”，立即限制当前选择和旧计划。
+- 在侧栏“忽略列表”查看、搜索和移除规则。恢复忽略不会自动选中文件，
+  尚未保留的候选需重新扫描。
+- 配置读取失败会阻止清理，不会静默清空忽略设置；历史恢复不受忽略规则阻断。
+
 ### 保存与继续扫描计划
 
 - “保存扫描计划”仅保存路径和元数据，不执行清理。
@@ -66,6 +82,11 @@ shasum -a 256 -c SafeCleanMac-0.2.0-preview-arm64.dmg.sha256
 ├── Plans/        扫描计划（包含本地路径和元数据）
 └── Operations/   操作记录与恢复核对数据库
 ```
+
+0.3.0 另使用同目录的 `IgnoreRules.json` 保存应用和子目录忽略配置。
+原有区域排除仍保存在应用偏好中，升级不会主动清空。
+build 4 另使用 `Compatibility.json`、`UpgradePending.json` 和 `Backups/` 管理接管状态。
+备份只有配置和操作记录，不包含被清理文件；不能通过覆盖旧记录替代文件恢复。
 
 不要将个人记录提交到公开仓库。仍需恢复文件时，请保留操作记录和废纸篓内容。
 卸载应用不会自动清空废纸篓或删除这些记录。
@@ -103,6 +124,7 @@ shasum -a 256 -c SafeCleanMac-0.2.0-preview-arm64.dmg.sha256
 git clone git@github.com:linmumu0205/safe_clean_mac.git
 cd safe_clean_mac
 bash scripts/test-native.sh
+bash scripts/test-model.sh
 bash scripts/build-macos.sh --preview
 ```
 
@@ -110,8 +132,8 @@ bash scripts/build-macos.sh --preview
 
 ```text
 dist/Safe Clean Mac.app
-dist/SafeCleanMac-0.2.0-preview-arm64.dmg
-dist/SafeCleanMac-0.2.0-preview-arm64.dmg.sha256
+dist/SafeCleanMac-0.3.0-preview-arm64.dmg
+dist/SafeCleanMac-0.3.0-preview-arm64.dmg.sha256
 ```
 
 其他检查：
@@ -121,7 +143,10 @@ dist/SafeCleanMac-0.2.0-preview-arm64.dmg.sha256
 xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
 
 # 只读挂载 DMG，验证包结构和应用签名完整性，完成后卸载
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.2.0-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.3.0-preview-arm64.dmg
+
+# 临时 10,000 文件基准（固定已发布源码基线，不改动工作树）
+bash scripts/benchmark-native.sh
 ```
 
 源码、构建脚本、测试与图标纳入 Git；生成的 App、DMG 和校验文件通过
@@ -146,6 +171,7 @@ python3 safe_clean_web.py
 ## 详细文档
 
 - [桌面使用详情](README_DESKTOP.md)
+- [升级、迁移备份和降级限制](UPGRADE.md)
 - [原生架构、测试与发布限制](native/README.md)
 - [命令行使用说明](README_SAFE_MAC_CLEAN.md)
 - [Web 使用说明](README_SAFE_MAC_CLEAN_WEB.md)

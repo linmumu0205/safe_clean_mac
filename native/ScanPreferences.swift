@@ -12,4 +12,10 @@ struct ScanPreferences {
     func includes(_ area: ScanArea) -> Bool {
         !excludedAreas.contains(area.id)
     }
+
+    func validatedExcludedAreas() throws -> Set<String> {
+        guard let value = defaults.object(forKey: key) else { return [] }
+        guard let strings = value as? [String] else { throw IgnoreError.corrupt }
+        return Set(strings)
+    }
 }

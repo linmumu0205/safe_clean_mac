@@ -26,6 +26,7 @@ struct AreaResult: Identifiable, Sendable {
     var bytes: Int64 = 0
     var incomplete = false
     var candidates: [FileSnapshot] = []
+    var sourceRootCount = 0
 
     mutating func removeCandidates(paths: Set<String>) {
         let removed = candidates.filter { paths.contains($0.path) }
@@ -59,6 +60,7 @@ enum Scanner {
 
     static func scan(area: ScanArea, cutoff: Date,
                      cancelled: () -> Bool = { Task.isCancelled },
+                     permits: (FileSnapshot) -> Bool = { _ in true },
                      progress: @Sendable (AreaResult) -> Void) -> AreaResult {
         var result = AreaResult(id: area.id, path: area.url.path)
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey,
@@ -85,9 +87,11 @@ enum Scanner {
                 result.examined += 1
                 if let modified = values.contentModificationDate, modified < cutoff {
                     let snapshot = try FileSnapshot.capture(url: url, root: area.url)
-                    result.eligible += 1
-                    result.bytes += snapshot.size
-                    result.candidates.append(snapshot)
+                    if permits(snapshot) {
+                        result.eligible += 1
+                        result.bytes += snapshot.size
+                        result.candidates.append(snapshot)
+                    }
                 }
                 if result.examined % 500 == 0 || Date().timeIntervalSince(lastProgress) >= 0.3 {
                     // Keep the large candidate array worker-owned until scan completion.
