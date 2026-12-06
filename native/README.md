@@ -2,7 +2,8 @@
 
 Current source and repository testing package: **0.4.1, build 6**. Code and the
 validated DMG are distributed through the repository after separate user approval.
-No tag or GitHub Release is created; this remains an unsigned-by-Developer-ID preview.
+GitHub pre-releases `v0.4.0-preview.1` and `v0.4.1-preview.1` now provide the
+original verified DMGs and checksums. This remains an unsigned-by-Developer-ID preview.
 
 0.4.1 adds scoped bulk selection, 50/100/200-row presentation pages, page jumps,
 and bottom-aligned statistics. This is not database pagination. Current package

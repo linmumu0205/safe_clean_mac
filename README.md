@@ -12,22 +12,24 @@
 > 不承诺绝对不会误删；缓存目录和年龄阈值不能证明文件一定可以清理。
 
 0.4.0 在 0.3.0 的基础上加入扫描覆盖报告、可取消查询、完整选择确认和安全清理批次。
-0.4.1 在此基础上改进分页、批量选择和底部统计。代码与测试包采用仓库分发，
-尚未创建该版本 GitHub Release，不能将本地验收等同远程上传完成。
+0.4.1 在此基础上改进分页、批量选择和底部统计。
+0.4.0 与 0.4.1 均提供 Git 标签及 GitHub 预发布 Release，仍不是稳定正式版。
 从旧版升级请先阅读 [升级与降级限制](UPGRADE.md)，退出全部旧版后再替换应用。
 已发布的旧二进制不认识新版兼容标记，暂不支持降级后继续清理。
 
 ## 下载与安装
 
-### 0.4.1 仓库测试包
+### 0.4.1 预发布测试包（推荐）
 
-- [下载 Apple Silicon DMG](https://raw.githubusercontent.com/linmumu0205/safe_clean_mac/main/packages/v0.4.1/SafeCleanMac-0.4.1-preview-arm64.dmg)
-- [下载 SHA-256 校验文件](https://raw.githubusercontent.com/linmumu0205/safe_clean_mac/main/packages/v0.4.1/SafeCleanMac-0.4.1-preview-arm64.dmg.sha256)
+- [下载 Apple Silicon DMG](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.4.1-preview.1/SafeCleanMac-0.4.1-preview-arm64.dmg)
+- [下载 SHA-256 校验文件](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.4.1-preview.1/SafeCleanMac-0.4.1-preview-arm64.dmg.sha256)
+- [0.4.1 Release 与版本说明](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.4.1-preview.1)
+- [0.4.0 历史预发布与安装包](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.4.0-preview.1)
 
 测试包保存在 `packages/v0.4.1/`，与本轮验收的本地包字节一致。也可以先审查源码，
 运行 `bash scripts/build-macos.sh --preview` 本机构建，产物位于 `dist/`。
-这是仓库分发的未公证测试包，不是 GitHub Release 或稳定正式发行。
-下载链接以 GitHub `main` 分支的实际文件为准；若尚未同步代码与安装包，链接暂不可用。
+Release 附件与仓库保留副本为同一验收包，均未经过 Apple 公证。
+标签分别为 `v0.4.0-preview.1` 和 `v0.4.1-preview.1`，各自指向对应版本的源代码提交。
 
 1. 打开 DMG，将 `Safe Clean Mac.app` 拖入 `Applications`。
 2. 推出磁盘映像，从“应用程序”打开 Safe Clean Mac。

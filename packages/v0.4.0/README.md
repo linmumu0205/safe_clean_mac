@@ -4,7 +4,8 @@ Version: 0.4.0, build 5. Apple Silicon, macOS 13 or later.
 
 This is the same DMG validated locally, distributed through the repository after
 explicit user approval. It is ad hoc signed, not Developer ID signed or notarized,
-and is not a stable release. No GitHub Release or tag is created for this upload.
+and is not a stable release. The subsequently authorized GitHub pre-release and
+tag are `v0.4.0-preview.1`; Release assets use these same verified bytes.
 
 Verify before opening:
 
