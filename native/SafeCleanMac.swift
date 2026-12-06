@@ -678,6 +678,7 @@ struct FileReviewView: View {
     @State private var confirm = false
     @StateObject private var queryModel = FileQueryModel()
     @State private var sort = "size"
+    @State private var pageDraft = "1"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -688,7 +689,6 @@ struct FileReviewView: View {
                     Text(area.path.isEmpty ? "跨区域聚合 · 保留原始文件路径" : area.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(DesktopStyle.bytes(queryModel.totalBytes)).font(.title3).monospacedDigit()
             }
             HStack {
                 TextField("搜索文件路径", text: $query).textFieldStyle(.roundedBorder)
@@ -697,11 +697,20 @@ struct FileReviewView: View {
                 }.frame(width: 155)
             }
             HStack {
-                Text("显示 \(queryModel.visible.count.formatted()) / \(queryModel.rows.count.formatted()) 项").font(.caption).foregroundStyle(.secondary)
+                Button(queryModel.pageSelectedCount == queryModel.visible.count && !queryModel.visible.isEmpty ? "取消本页选择" : "全选本页") {
+                    selected = queryModel.selectingPage(selected, included: queryModel.pageSelectedCount != queryModel.visible.count)
+                }.disabled(queryModel.visible.isEmpty || queryModel.loading || !queryModel.error.isEmpty || model.planBusy)
+                Menu("批量选择") {
+                    Button("选择全部匹配结果（\(queryModel.rows.count) 项）") { selected = queryModel.selectingMatches(selected) }
+                    Button("取消本页选择") { selected = queryModel.selectingPage(selected, included: false) }
+                    Divider()
+                    Button("清除全部选择（\(model.selectedFiles.count) 项）") { selected.removeAll() }
+                }.fixedSize().disabled(queryModel.loading || !queryModel.error.isEmpty || model.planBusy)
+                Text("本页已选 \(queryModel.pageSelectedCount) / \(queryModel.visible.count)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if queryModel.loading { ProgressView().controlSize(.small); Text("正在更新，旧结果只读").font(.caption) }
-                Button("清除选择") { selected.removeAll() }.disabled(selected.isEmpty || model.planBusy)
             }
+            ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
                 ForEach(queryModel.visible, id: \.path) { file in
@@ -720,14 +729,21 @@ struct FileReviewView: View {
                     }.padding(.vertical, 5)
                 }.toggleStyle(.checkbox).disabled(model.planBusy || queryModel.loading || !queryModel.error.isEmpty)
                 CandidateActionsView(file: file, model: model)
-                }.accessibilityElement(children: .contain).padding(.vertical, 4)
+                }.accessibilityElement(children: .contain).padding(.vertical, 6).id(file.path)
                 Divider()
                 }
                 }.padding(.horizontal, 8)
             }.disabled(queryModel.loading || !queryModel.error.isEmpty).overlay {
-                if queryModel.rows.isEmpty && !queryModel.loading {
+                if queryModel.rows.isEmpty && !queryModel.loading && queryModel.error.isEmpty {
                     Text("当前列表无可处理候选，请检查搜索条件或忽略规则。").font(.callout).foregroundStyle(.secondary)
                 }
+            }
+            .onChange(of: queryModel.page) { _ in if let first = queryModel.visible.first { scroll.scrollTo(first.path, anchor: .top) } }
+            .onChange(of: queryModel.visible.first?.path) { path in if let path { scroll.scrollTo(path, anchor: .top) } }
+            .onChange(of: queryModel.pageSize) { _ in if let first = queryModel.visible.first { scroll.scrollTo(first.path, anchor: .top) } }
+            .onChange(of: queryModel.loading) { loading in
+                if !loading, queryModel.error.isEmpty, let first = queryModel.visible.first { scroll.scrollTo(first.path, anchor: .top) }
+            }
             }
             if !queryModel.error.isEmpty {
                 Text("查询失败，旧结果只读：" + queryModel.error).foregroundStyle(.orange)
@@ -736,25 +752,46 @@ struct FileReviewView: View {
                                       revision: model.policyRevision, text: query, sort: FileQuerySort(rawValue: sort) ?? .size)
                 }
             }
-            if queryModel.visible.count < queryModel.rows.count {
-                Button("显示更多") { queryModel.more() }.frame(maxWidth: .infinity).disabled(queryModel.loading)
-            }
+            HStack {
+                Text("第 \(queryModel.firstRow)–\(queryModel.lastRow) 项 / 共 \(queryModel.rows.count.formatted()) 项").font(.caption).monospacedDigit()
+                Spacer()
+                Picker("每页", selection: Binding(get: { queryModel.pageSize }, set: queryModel.setPageSize)) {
+                    Text("50 项").tag(50); Text("100 项").tag(100); Text("200 项").tag(200)
+                }.frame(width: 125)
+                Button { queryModel.setPage(queryModel.page - 1) } label: { Image(systemName: "chevron.left") }
+                    .help("上一页").accessibilityLabel("上一页").disabled(queryModel.page <= 1)
+                TextField("页码", text: $pageDraft).textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.center).frame(width: 45)
+                    .accessibilityLabel("跳转页码").help("输入页码后按 Return 跳转，不改变选择")
+                    .onSubmit {
+                        queryModel.setPage(Int(pageDraft) ?? queryModel.page)
+                        pageDraft = String(queryModel.page)
+                    }
+                Text("/ \(queryModel.pageCount) 页").font(.caption).monospacedDigit()
+                Button { queryModel.setPage(queryModel.page + 1) } label: { Image(systemName: "chevron.right") }
+                    .help("下一页").accessibilityLabel("下一页").disabled(queryModel.page >= queryModel.pageCount)
+            }.disabled(queryModel.loading || !queryModel.error.isEmpty || model.planBusy)
+            HStack(spacing: 16) {
+                Text("本组候选逻辑大小：\(DesktopStyle.bytes(queryModel.totalBytes))")
+                Text(queryModel.loading ? "正在更新匹配统计…" : "匹配结果：\(DesktopStyle.bytes(queryModel.matchingBytes))")
+                Spacer()
+            }.font(.caption).foregroundStyle(.secondary)
             Divider()
             HStack {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.planBusy)
                 Button { NSWorkspace.shared.open(URL(fileURLWithPath: area.path)) } label: {
                     Label("Finder", systemImage: "folder")
-                }.disabled(area.path.isEmpty)
+                }.disabled(area.path.isEmpty).help(area.path.isEmpty ? "跨区域聚合没有单独位置，可在文件说明中打开原路径。" : "在 Finder 中打开本区域")
                 Spacer()
                 Text("全局已选 \(model.selectedFiles.count) 项 · \(DesktopStyle.bytes(model.selectedBytes))")
                     .font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 Button { confirm = true } label: {
-                    Label("查看完整已选清单", systemImage: "checklist")
+                    Label("审查已选（\(model.selectedFiles.count)）", systemImage: "checklist")
                 }.buttonStyle(.borderedProminent).disabled(model.selectedFiles.isEmpty || queryModel.loading || !queryModel.error.isEmpty || model.planBusy || model.storageBlocked || !model.policyError.isEmpty)
             }
             Text((queryModel.loading || !queryModel.error.isEmpty ? "查询未完成，隐藏项数量待核对。" :
-                  "其中 \(model.selectedFiles.count - queryModel.selectedCount) 项不在当前筛选中。") + model.planStatus).font(.footnote).lineLimit(3)
-        }.padding(24).frame(width: 820, height: 600).tint(DesktopStyle.accent)
+                  "其他页已选 \(queryModel.selectedCount - queryModel.pageSelectedCount) 项 · 当前筛选外已选 \(model.selectedFiles.count - queryModel.selectedCount) 项。") + model.planStatus).font(.footnote).lineLimit(3)
+        }.padding(24).frame(width: 900, height: 660).controlSize(.regular).tint(DesktopStyle.accent)
         .task(id: query + "|" + sort + "|" + model.policyRevision.uuidString) {
             guard !Task.isCancelled else { return }
             queryModel.submit(files: area.candidates, allowed: model.activePaths,
@@ -762,6 +799,7 @@ struct FileReviewView: View {
         }
         .onChange(of: model.selectedPaths) { _ in queryModel.updateSelection(selected) }
         .onChange(of: queryModel.loading) { _ in queryModel.updateSelection(selected) }
+        .onChange(of: queryModel.page) { pageDraft = String($0) }
         .onDisappear { queryModel.cancel() }
         .onChange(of: model.batchActive) { active in if active { dismiss() } }
         .interactiveDismissDisabled(model.planBusy)

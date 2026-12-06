@@ -25,7 +25,7 @@ jobs:
       - name: Verify icon representations
         run: xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
       - name: Verify mounted app
-        run: SAFE_CLEAN_EXPECTED_VERSION=0.4.0 SAFE_CLEAN_EXPECTED_BUILD=5 bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.0-preview-arm64.dmg dist/ci-install
+        run: SAFE_CLEAN_EXPECTED_VERSION=0.4.1 SAFE_CLEAN_EXPECTED_BUILD=6 bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.1-preview-arm64.dmg dist/ci-install
       - uses: actions/upload-artifact@v6
         with:
           name: SafeCleanMac-testing-arm64

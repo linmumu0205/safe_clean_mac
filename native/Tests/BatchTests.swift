@@ -155,6 +155,19 @@ func runBatchTests(home: URL) throws {
     let backedBatch = BatchStore(directory: backup.appendingPathComponent("Operations/Batches"))
     let backupReport = try backedBatch.load(report.id)
     try expect(backupReport.counts.moved == 3, "batch outcomes survive upgrade backup")
+    var previous = try CompatibilityGuard.manifest(at: store.base)!
+    previous.minimumWriterBuild = 5
+    previous.lastWriterBuild = 5
+    previous.applicationVersion = "0.4.0"
+    try PrivateDataFile.write(JSONEncoder().encode(previous), to: store.base.appendingPathComponent("Compatibility.json"))
+    let upgraded = try UpgradeCoordinator(base: store.base, preferences: ScanPreferences(defaults: defaults)).prepare()
+    try expect(upgraded.backup != nil, "0.4.0-compatible batch data receives verified backup on build upgrade")
+    let current = try CompatibilityGuard.manifest(at: store.base)!
+    try expect(current.lastWriterBuild == AppDataVersion.build && current.minimumReader == 2,
+               "UI patch updates build guard without changing reader generation")
+    let retained = try store.load(report.id)
+    try expect(retained.counts.moved == 3, "build upgrade preserves batch outcomes")
+    try expect(rejected { try CompatibilityGuard.validate(current, reader: 2, build: 5) }, "old build cannot write newer metadata")
     if geteuid() != 0 {
         let deniedRoot = home.appendingPathComponent("batch-denied-parent")
         let (denied, _, _) = try batchFixtures(deniedRoot)

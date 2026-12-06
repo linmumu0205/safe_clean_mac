@@ -17,8 +17,8 @@ enum UpgradeError: Error, LocalizedError {
 }
 
 enum AppDataVersion {
-    static let application = "0.4.0"
-    static let build = 5
+    static let application = "0.4.1"
+    static let build = 6
     static let reader = 2
     static let database = 1
 }

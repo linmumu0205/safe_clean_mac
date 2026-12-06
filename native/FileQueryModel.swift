@@ -9,13 +9,20 @@ final class FileQueryModel: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var error = ""
     @Published private(set) var selectedCount = 0
+    @Published private(set) var pageSelectedCount = 0
+    @Published private(set) var page = 1
+    @Published private(set) var pageSize = 50
+    @Published private(set) var matchingBytes: Int64 = 0
+    private var selection: Set<String> = []
+    var pageCount: Int { max(1, (rows.count + pageSize - 1) / pageSize) }
+    var firstRow: Int { rows.isEmpty ? 0 : (page - 1) * pageSize + 1 }
+    var lastRow: Int { min(page * pageSize, rows.count) }
     private var matchingPaths: Set<String> = []
     private var index: FileQueryIndex?
     private var revision: UUID?
     private var generation = UUID()
     private var token: ScanCancellation?
     private var task: Task<Void, Never>?
-    private var pageSize = 300
     private let debounce: @Sendable () async throws -> Void
     private(set) var queryExecutions = 0
     var completion: Task<Void, Never>? { task }
@@ -55,14 +62,25 @@ final class FileQueryModel: ObservableObject {
                 let result = try await withTaskCancellationHandler {
                     try await worker.query(text, sort: sort, cancellation: cancellation)
                 } onCancel: { cancellation.cancel() }
+                let statistics = try await Task.detached {
+                    var bytes: Int64 = 0
+                    var paths: Set<String> = []
+                    for file in result {
+                        if cancellation.isCancelled { throw CancellationError() }
+                        bytes += file.size
+                        paths.insert(file.path)
+                    }
+                    return (bytes, paths)
+                }.value
                 guard self.generation == generation, !Task.isCancelled else { return }
                 self.index = worker
                 self.revision = revision
                 if rebuild { self.totalBytes = bytes }
                 self.rows = result
-                self.matchingPaths = Set(result.map(\.path))
-                self.pageSize = 300
-                self.visible = Array(result.prefix(self.pageSize))
+                self.matchingPaths = statistics.1
+                self.matchingBytes = statistics.0
+                self.page = 1
+                self.refreshPage()
                 self.loading = false
             } catch {
                 guard self.generation == generation, !Task.isCancelled else { return }
@@ -72,9 +90,34 @@ final class FileQueryModel: ObservableObject {
         }
     }
 
-    func more() { pageSize += 300; visible = Array(rows.prefix(pageSize)) }
+    func setPage(_ value: Int) {
+        guard !loading, error.isEmpty else { return }
+        page = min(max(1, value), pageCount)
+        refreshPage()
+    }
+    func setPageSize(_ value: Int) {
+        guard [50, 100, 200].contains(value), !loading, error.isEmpty else { return }
+        pageSize = value
+        page = 1
+        refreshPage()
+    }
+    private func refreshPage() {
+        visible = Array(rows.dropFirst((page - 1) * pageSize).prefix(pageSize))
+        updateSelection(selection)
+    }
+    func selectingPage(_ paths: Set<String>, included: Bool) -> Set<String> {
+        guard !loading, error.isEmpty else { return paths }
+        let pagePaths = Set(visible.map(\.path))
+        return included ? paths.union(pagePaths) : paths.subtracting(pagePaths)
+    }
+    func selectingMatches(_ paths: Set<String>) -> Set<String> {
+        guard !loading, error.isEmpty else { return paths }
+        return paths.union(matchingPaths)
+    }
     func updateSelection(_ paths: Set<String>) {
+        selection = paths
         selectedCount = paths.reduce(0) { $0 + (matchingPaths.contains($1) ? 1 : 0) }
+        pageSelectedCount = visible.reduce(0) { $0 + (paths.contains($1.path) ? 1 : 0) }
     }
 
     func cancel() {

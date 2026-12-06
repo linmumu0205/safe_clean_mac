@@ -30,7 +30,7 @@ struct SelectedFilesView: View {
             HStack {
                 Button("返回检查") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("继续确认（\(files.count) 项）") { confirmMove() }.disabled(!valid || files.isEmpty)
+                Button("继续确认（\(files.count) 项）") { confirmMove() }.buttonStyle(.borderedProminent).disabled(!valid || files.isEmpty)
             }
         }.padding(24).frame(width: 820, height: 560)
     }

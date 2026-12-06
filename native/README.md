@@ -1,8 +1,13 @@
 # macOS desktop preview
 
-Current source and repository testing package: **0.4.0, build 5**. Code and the
+Current source and repository testing package: **0.4.1, build 6**. Code and the
 validated DMG are distributed through the repository after separate user approval.
 No tag or GitHub Release is created; this remains an unsigned-by-Developer-ID preview.
+
+0.4.1 adds scoped bulk selection, 50/100/200-row presentation pages, page jumps,
+and bottom-aligned statistics. This is not database pagination. Current package
+and regression evidence: `../VALIDATION_V0.4.1.md`; historical 0.4 measurements
+below remain historical, not new performance claims.
 
 ## 0.4 architecture
 
@@ -70,9 +75,9 @@ bash scripts/build-macos.sh
 Outputs in `dist/`:
 
 - `Safe Clean Mac.app`
-- `SafeCleanMac-0.4.0-preview-arm64.dmg` (local build output)
+- `SafeCleanMac-0.4.1-preview-arm64.dmg` (local build output)
 
-The verified repository copy and checksum live in `../packages/v0.4.0/`.
+The verified repository copy and checksum live in `../packages/v0.4.1/`.
 
 The DMG contains the app and a shortcut to Applications. The application
 requires macOS 13 or later and does not require Python or a local web server.
@@ -132,7 +137,7 @@ not been exercised with real credentials on this machine.
 Verify package layout and embedded app integrity without installing it:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.0-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.1-preview-arm64.dmg
 ```
 
 The verifier mounts read-only and checks the app executable, plist, signature
@@ -146,7 +151,7 @@ refuses to overwrite an existing app, and verifies the copied bundle against the
 mounted original:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.0-preview-arm64.dmg dist/install-test
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.1-preview-arm64.dmg dist/install-test
 ```
 
 On the development Mac, a copy from the DMG was verified and successfully opened

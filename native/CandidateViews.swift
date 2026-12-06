@@ -54,7 +54,7 @@ struct CandidateActionsView: View {
     @ObservedObject var model: ScanModel
     @State private var explanation = false
     var body: some View {
-        Button("说明与操作") { explanation = true }.buttonStyle(.bordered).controlSize(.small).disabled(model.planBusy)
+        Button("说明与操作") { explanation = true }.buttonStyle(.bordered).controlSize(.regular).disabled(model.planBusy)
             .accessibilityLabel("说明与操作：" + URL(fileURLWithPath: file.path).lastPathComponent)
             .sheet(isPresented: $explanation) {
                 VStack(alignment: .leading, spacing: 18) {

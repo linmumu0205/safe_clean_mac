@@ -46,9 +46,40 @@ struct ModelTests {
         precondition(!model.planBusy && model.actionReport == nil)
         print("PASS: isolated model selection pruning, count updates, unignore, corruption guard and no mutation")
         try await runQueryModelTests()
+        await runPaginationTests()
         await runQueryErrorTests()
         await runLifetimeTests()
     }
+}
+
+@MainActor private func runPaginationTests() async {
+    let query = FileQueryModel(debounce: {})
+    let files = (0..<125).map { i in
+        FileSnapshot(path: "/pagination/\(i)", root: "/pagination", device: 0, inode: UInt64(i), size: Int64(i),
+                     modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+    }
+    let revision = UUID()
+    query.submit(files: files, allowed: Set(files.map(\.path)), revision: revision, text: "", sort: .size)
+    await query.completion!.value
+    precondition(query.pageCount == 3 && query.visible.count == 50 && query.firstRow == 1 && query.lastRow == 50)
+    let chosen = query.selectingPage(["/outside/selected"], included: true)
+    query.updateSelection(chosen)
+    precondition(chosen.count == 51 && query.pageSelectedCount == 50 && query.selectedCount == 50)
+    query.setPage(3)
+    precondition(query.visible.count == 25 && query.firstRow == 101 && query.lastRow == 125 && query.pageSelectedCount == 0)
+    let all = query.selectingMatches(chosen)
+    precondition(all.count == 126 && all.contains("/outside/selected"))
+    let cleared = query.selectingPage(all, included: false)
+    precondition(cleared.count == 101 && cleared.contains("/outside/selected"))
+    query.setPageSize(100)
+    precondition(query.page == 1 && query.visible.count == 100 && query.pageCount == 2)
+    query.setPage(999)
+    precondition(query.page == 2 && query.visible.count == 25)
+    query.submit(files: files, allowed: Set(files.map(\.path)), revision: revision, text: "no-match", sort: .name)
+    precondition(query.selectingMatches(chosen) == chosen, "Updating results cannot change selection")
+    await query.completion!.value
+    precondition(query.page == 1 && query.pageCount == 1 && query.firstRow == 0 && query.lastRow == 0 && query.matchingBytes == 0)
+    print("PASS: pagination, page sizes, last/empty page, scoped bulk selection, outside-selection preservation and update guard")
 }
 
 @MainActor private func runLifetimeTests() async {

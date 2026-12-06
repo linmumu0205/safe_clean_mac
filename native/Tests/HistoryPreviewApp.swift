@@ -31,18 +31,28 @@ struct HistoryPreviewApp: App {
             ("Library/Logs", ["com.fixture.editor/logs/report.log"]),
             ("Library/Developer/Xcode/DerivedData", ["Fixture/build.data"])
         ]
-        model.results = groups.map { root, names in
+        var previewResults: [AreaResult] = []
+        for (root, names) in groups {
             var row = AreaResult(id: root, path: home.appendingPathComponent(root).path)
             row.candidates = names.enumerated().map { index, name in
                 FileSnapshot(path: home.appendingPathComponent(root + "/" + name).path,
                     root: row.path, device: 0, inode: UInt64(index), size: 42_000_000,
                     modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
             }
-            row.eligible = names.count; row.examined = names.count
+            if root == "Library/Caches" {
+                for i in 0..<123 {
+                    let file = FileSnapshot(path: row.path + "/com.fixture.editor/Cache/pagination-resource-\(i).data", root: row.path,
+                        device: 0, inode: UInt64(i + 100), size: Int64(100_000 + i),
+                        modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+                    row.candidates.append(file)
+                }
+            }
+            row.eligible = row.candidates.count; row.examined = row.candidates.count
             row.bytes = row.candidates.reduce(0) { $0 + $1.size }
             row.incomplete = root == "Library/Logs"
-            return row
+            previewResults.append(row)
         }
+        model.results = previewResults
         model.rawResults = model.results
         model.coverage = model.results.map {
             CoverageEntry(id: $0.id, path: $0.path, status: $0.incomplete ? .partial : .completed,
