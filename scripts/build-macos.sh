@@ -34,7 +34,7 @@ xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macos13.0" \
   -module-cache-path "$OUT/module-cache" \
   "$ROOT/native/ScanCore.swift" "$ROOT/native/FileSnapshot.swift" "$ROOT/native/PlanStore.swift" \
   "$ROOT/native/CleaningExecutor.swift" "$ROOT/native/OperationDatabase.swift" \
-  "$ROOT/native/CleanupBatch.swift" "$ROOT/native/BatchViews.swift" \
+  "$ROOT/native/CleanupBatch.swift" "$ROOT/native/ReviewSafety.swift" "$ROOT/native/BatchViews.swift" \
   "$ROOT/native/BatchLifetime.swift" \
   "$ROOT/native/FileQuery.swift" "$ROOT/native/FileQueryModel.swift" \
   "$ROOT/native/CoverageViews.swift" "$ROOT/native/SelectedFilesView.swift" \

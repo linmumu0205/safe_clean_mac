@@ -1,12 +1,18 @@
 # macOS desktop preview
 
-Current source and repository testing package: **0.4.1, build 6**. Code and the
+Current source and repository testing package: **0.5.0, build 7**. Code and the
 validated DMG are distributed through the repository after separate user approval.
 GitHub pre-releases `v0.4.0-preview.1` and `v0.4.1-preview.1` now provide the
 original verified DMGs and checksums. This remains an unsigned-by-Developer-ID preview.
 
-0.4.1 adds scoped bulk selection, 50/100/200-row presentation pages, page jumps,
-and bottom-aligned statistics. This is not database pagination. Current package
+0.5.0 adds per-file risk rules, manual review for unknown and sensitive-looking files,
+cancellable preflight and checked batch restore. ReviewSafety.swift separates policy,
+evidence and restoration eligibility from the views. History refresh is read-only.
+The app requests accessibility announcements for state changes; spoken output
+depends on macOS settings. See [validation](../VALIDATION_V0.5.0.md).
+
+0.4.1 added scoped bulk selection, 50/100/200-row presentation pages, page jumps,
+and bottom-aligned statistics. This is not database pagination. Historical 0.4.1 package
 and regression evidence: `../VALIDATION_V0.4.1.md`; historical 0.4 measurements
 below remain historical, not new performance claims.
 
@@ -27,7 +33,11 @@ Batch records live in `Operations/Batches/<UUID>/`: `Selection.json` is immutabl
 An absent item record means pending, not success. A persisted in-flight item with
 missing file intent means attention, not an inferred successful move. Reopening
 never resumes pending work. File journals remain authoritative. SQLite and file
-operation payloads remain at schema 1; compatibility reader generation is now 2.
+operation payloads remain at schema 1; compatibility reader generation is now 3.
+Selection format 1 still means cleanup. Format 2 means a separate restoration
+attempt with original operation IDs, Trash snapshots and destination directory
+identities. Counters refer to that attempt only. A missing adopted database blocks
+startup; a fresh installation provisions the empty operation store at adoption.
 All new writes use the existing compatibility gate and durable private-file helper.
 
 Cancellation is cooperative: workers cannot forcibly interrupt an OS filesystem
@@ -42,22 +52,21 @@ quit is confirmed, other windows cannot start new cleanup batches while waiting.
 Additional validation:
 
 ```bash
-bash scripts/benchmark-v040.sh
+bash scripts/benchmark-v050.sh
 bash scripts/build-ui-preview.sh
 ```
 
-The benchmark pins published 0.3 sources at `499cece`, uses the same 10,000 real
-temporary files for both variants, and 10k/100k synthetic query metadata. Resource
-measurements may require permission for macOS read-only timing sysctls. No user
-cache tree is needed. Results and limitations: `../VALIDATION_V0.4.0.md`.
+The benchmark pins the published 0.4.1 writer at `57a451e`, creates dedicated
+10k/100k empty-file fixtures under dist and separately times synthetic metadata.
+See `../VALIDATION_V0.5.0.md` for comparisons and limitations.
 
-The isolated UI preview includes actual review controls and six batch outcomes;
-it never invokes real cleanup, preferences, or production data migration. Static
+The isolated UI preview includes actual review controls and cleanup and restore states;
+it never invokes real cleanup or production migration. Its display preferences use a separate bundle ID. Static
 layout preview comes first, but does not replace actual-control validation.
 
 This native SwiftUI application is a desktop testing milestone.
 It scans, reviews selected files, moves confirmed selections to Trash, and offers
-per-file restoration from operation history. The Python and shell tools remain
+single or batch restoration from operation history. The Python and shell tools remain
 separate legacy implementations and are not invoked by this application.
 
 ## Build
@@ -76,9 +85,9 @@ bash scripts/build-macos.sh
 Outputs in `dist/`:
 
 - `Safe Clean Mac.app`
-- `SafeCleanMac-0.4.1-preview-arm64.dmg` (local build output)
+- `SafeCleanMac-0.5.0-preview-arm64.dmg` (local build output)
 
-The verified repository copy and checksum live in `../packages/v0.4.1/`.
+The verified repository copy and checksum live in `../packages/v0.5.0/`.
 
 The DMG contains the app and a shortcut to Applications. The application
 requires macOS 13 or later and does not require Python or a local web server.
@@ -107,7 +116,7 @@ released. Users must quit old versions before upgrading; downgrade is unsupporte
 Backups contain metadata/records, not trashed file bytes, and are never restored
 over live history automatically. See [upgrade guide](../UPGRADE.md).
 
-Core tests compile a fixture writer against pinned published commit `0c6f5a4`,
+Core tests compile writers against pinned commits `0c6f5a4`, `499cece` and `57a451e`,
 then validate old plans, mixed SQLite/JSON history, restoration, live WAL backup,
 three subprocess abrupt-exit stages, write/space failure injection, tampered
 backups and future-version refusal. Preferences are exported from the old writer
@@ -138,7 +147,7 @@ not been exercised with real credentials on this machine.
 Verify package layout and embedded app integrity without installing it:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.1-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.5.0-preview-arm64.dmg
 ```
 
 The verifier mounts read-only and checks the app executable, plist, signature
@@ -152,7 +161,7 @@ refuses to overwrite an existing app, and verifies the copied bundle against the
 mounted original:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.1-preview-arm64.dmg dist/install-test
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.5.0-preview-arm64.dmg dist/install-test
 ```
 
 On the development Mac, a copy from the DMG was verified and successfully opened
@@ -245,9 +254,9 @@ does not clean anything or authorize later deletion.
 
 Plans currently use versioned JSON files. Publishing is atomic and refuses to
 overwrite an existing ID. A corrupt history file is reported as a read failure.
-The desktop review sheet shows up to 300 matching files, with path search and
-explicit checkboxes. Selections start empty. Cleanup requires confirmation.
-Operation history supports per-file restoration. New operation records use
+The desktop review sheet shows 50/100/200 matching files per page with path
+search and explicit checkboxes. Selections start empty. Cleanup requires a frozen
+review, preflight and confirmation. History supports single and batch restoration. New operation records use
 SQLite transactions in `Operations/operations.sqlite3`, with WAL, FULL
 synchronization, and macOS fullfsync enabled. The database is owner-readable and
 owner-writable only. Legacy JSON records remain readable and are not deleted;
@@ -288,13 +297,11 @@ checks identity against an open file descriptor and avoids Swift URL bridging
 before invoking Foundation. References live only for one operation and are never
 persisted. Tests rename a selected file and place a replacement at its old path:
 native movement and system Trash preserve the selected identity and leave the
-replacement untouched. A descriptor-relative destination experiment passes
-temporary-directory tests but failed a system Trash restoration with EPERM on
-this machine. It is kept as test-only experimental code and is not used by the
-application restore flow. Production restoration retains Foundation's native
-move API, with pre/post identity checks and destination collision refusal.
-Restoration target-parent changes and in-place content writes still require
-further hardening.
+replacement untouched. Restoration rechecks the selected Trash reference and the original parent,
+then uses renameatx_np with RENAME_EXCL relative to an open destination directory.
+Unlike the earlier experiment it does not open the Trash directory to move a file.
+A changed destination parent is rejected. Source name replacement between the last
+identity check and the syscall, in-place writes and physical power loss remain limits.
 Process-interrupted moves and restores can be reconciled by identity.
 When the destination was not journaled, recovery inspects only immediate Trash
 children, caps inspection at 10,000 items, and requires a unique device/inode,
@@ -335,8 +342,8 @@ Tests cancel an active 1,200-file scan after a progress callback and verify that
 the partial result stops early while a full run retains every candidate.
 Desktop checks verified two consecutive start/stop cycles after this scheduling
 change. File review checks covered empty default selection, selected-byte totals,
-clear selection, search, name sorting, and increasing the displayed batch from
-300 to 600. No real files were cleaned during these UI checks. Individual OS filesystem calls still
+clear selection, search, name sorting, and (historically) increasing the displayed batch from
+300 to 600. Current builds use pages. No real files were cleaned during these UI checks. Individual OS filesystem calls still
 cannot be forcibly cancelled mid-call.
 
 ## Remaining release work
@@ -356,5 +363,5 @@ cannot be forcibly cancelled mid-call.
    Intel builds if supported, and clean-machine installation tests.
 6. Configure Developer ID signing, notarization, stapling, and release automation.
 
-This remains a local testing build. Public release still requires the remaining
+This remains a preview. Stable release still requires the remaining
 recovery, concurrency, installation, accessibility, and signing checks.

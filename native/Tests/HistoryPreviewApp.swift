@@ -5,6 +5,7 @@ import SwiftUI
 struct HistoryPreviewApp: App {
     @NSApplicationDelegateAdaptor(SafeCleanAppDelegate.self) private var delegate
     @StateObject private var model: ScanModel
+    @State private var large = false
     @State private var lightMode = false
     @State private var screen = "design"
     init() {
@@ -14,6 +15,9 @@ struct HistoryPreviewApp: App {
             ("Developer/Compiler/BuildCache-index.db", .restored, 32_768_000, nil),
             ("ApplicationWithAnExtremelyLongBundleIdentifier/Logs/session-report-with-a-long-name.log", .prepared, 8_192_000,
              "Interrupted operation requires manual inspection"),
+            ("Browser/Cache/occupied.jpg", .trashed, 2048, nil),
+            ("Browser/Cache/missing.jpg", .trashed, 2048, nil),
+            ("Browser/Cache/permission.data", .trashed, 2048, nil),
             ("Archive/Cache/unavailable-resource.bin", .failed, 4096, "Permission denied")
         ]
         model.operations = fixtures.enumerated().map { index, fixture in
@@ -23,11 +27,14 @@ struct HistoryPreviewApp: App {
             return FileOperation(id: UUID(), createdAt: Date().addingTimeInterval(-Double(index) * 3600),
                 source: source, state: fixture.1, message: fixture.3)
         }
+        for (op, status) in zip(model.operations, [RestoreEligibility.ready, .restored, .uncertain, .occupied, .missing, .denied, .untouched]) {
+            model.eligibility[op.id] = status
+        }
         let home = URL(fileURLWithPath: "/UI-Preview")
         model.excludedAreas = []
         model.catalog = ["com.fixture.editor": AppIdentity(id: "com.fixture.editor", name: "示例编辑器 · 很长的应用名称用于布局验收", appPath: nil)]
         let groups: [(String, [String])] = [
-            ("Library/Caches", ["com.fixture.editor/Cache/session.data", "unknown/content.data"]),
+            ("Library/Caches", ["com.fixture.editor/Cache/recording.mp4.tmp", "unknown/content.data"]),
             ("Library/Logs", ["com.fixture.editor/logs/report.log"]),
             ("Library/Developer/Xcode/DerivedData", ["Fixture/build.data"])
         ]
@@ -40,7 +47,7 @@ struct HistoryPreviewApp: App {
                     modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
             }
             if root == "Library/Caches" {
-                for i in 0..<123 {
+                for i in 0..<5123 {
                     let file = FileSnapshot(path: row.path + "/com.fixture.editor/Cache/pagination-resource-\(i).data", root: row.path,
                         device: 0, inode: UInt64(i + 100), size: Int64(100_000 + i),
                         modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
@@ -71,7 +78,7 @@ struct HistoryPreviewApp: App {
                     Label("只读界面验收", systemImage: "testtube.2")
                     Spacer()
                     Picker("页面", selection: $screen) {
-                        Text("0.4 布局").tag("design")
+                        Text("0.5 审查").tag("design")
                         Text("批次").tag("batch")
                         Text("应用分组").tag("applications")
                         Text("配置错误").tag("error")
@@ -80,11 +87,12 @@ struct HistoryPreviewApp: App {
                         Text("全部完成").tag("success")
                         Text("部分完成").tag("partial")
                     }.pickerStyle(.segmented).frame(width: 580)
+                    Toggle("大字", isOn: $large).toggleStyle(.switch).controlSize(.small)
                     Toggle("浅色外观", isOn: $lightMode).toggleStyle(.switch).controlSize(.small)
                 }.padding(.horizontal, 24).padding(.vertical, 12)
                 Divider()
                 if screen == "design" {
-                    V040DesignPreview()
+                    V050DesignPreview()
                 } else if screen == "batch" {
                     BatchFixturePreview()
                 } else if screen == "applications" || screen == "error" || screen == "upgrade" {
@@ -100,7 +108,8 @@ struct HistoryPreviewApp: App {
                                           reason: "没有访问权限，文件未完成处理。")
                         ]))
                 }
-            }.preferredColorScheme(lightMode ? .light : .dark)
+            }.font(large ? .system(size: 17) : .body)
+                .preferredColorScheme(lightMode ? .light : .dark)
                 .onChange(of: screen) { value in
                     model.policyError = value == "error" ? IgnoreError.corrupt.localizedDescription : ""
                     model.upgradeError = value == "upgrade" ? UpgradeError.incompatible.localizedDescription : ""

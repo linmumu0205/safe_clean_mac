@@ -45,6 +45,8 @@ enum BatchItemState: String, Codable, Sendable {
 struct BatchFile: Codable, Identifiable, Sendable {
     let id: UUID
     let source: FileSnapshot
+    var trash: FileSnapshot? = nil
+    var parent: RestoreParent? = nil
 }
 
 struct BatchManifest: Codable, Identifiable, Sendable {
@@ -52,6 +54,11 @@ struct BatchManifest: Codable, Identifiable, Sendable {
     let id: UUID
     let createdAt: Date
     let files: [BatchFile]
+    var restoring: Bool { formatVersion == 2 }
+    var valid: Bool {
+        !files.isEmpty && ((formatVersion == 1 && files.allSatisfy { $0.trash == nil && $0.parent == nil }) ||
+            (restoring && files.allSatisfy { $0.trash != nil }))
+    }
 }
 
 struct BatchHeader: Codable, Sendable {
@@ -102,9 +109,11 @@ struct BatchReport: Identifiable, Sendable {
 struct BatchSummary: Identifiable, Sendable {
     let id: UUID
     let createdAt: Date
+    let restoring: Bool
     let state: BatchState
     let counts: BatchCounts
     init(_ report: BatchReport) {
+        restoring = report.manifest.restoring
         id = report.id; createdAt = report.manifest.createdAt
         state = report.header.state; counts = report.counts
     }
@@ -126,7 +135,7 @@ struct BatchStore: Sendable {
     func create(_ manifest: BatchManifest) throws {
         try CompatibilityGuard.check(base)
         try checkpoint("create")
-        guard !manifest.files.isEmpty, Set(manifest.files.map(\.id)).count == manifest.files.count,
+        guard manifest.valid, Set(manifest.files.map(\.id)).count == manifest.files.count,
               Set(manifest.files.map { $0.source.path }).count == manifest.files.count else { throw UpgradeError.corrupt }
         let lease = try OperationLease(directory: directory.deletingLastPathComponent())
         defer { withExtendedLifetime(lease) {} }
@@ -154,7 +163,7 @@ struct BatchStore: Sendable {
         try encode(header, folder(header.id).appendingPathComponent("Summary.json"))
     }
 
-    func load(_ id: UUID, checkCompatibility: Bool = true) throws -> BatchReport {
+    func load(_ id: UUID, checkCompatibility: Bool = true, stop: ScanCancellation? = nil) throws -> BatchReport {
         if checkCompatibility { try CompatibilityGuard.check(base) }
         func decode<T: Decodable>(_ name: String, as: T.Type) throws -> T {
             let url = folder(id).appendingPathComponent(name + ".json")
@@ -162,7 +171,7 @@ struct BatchStore: Sendable {
             return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
         }
         let manifest = try decode("Selection", as: BatchManifest.self)
-        guard manifest.formatVersion == 1, manifest.id == id,
+        guard manifest.valid, manifest.id == id,
               Set(manifest.files.map(\.id)).count == manifest.files.count,
               Set(manifest.files.map { $0.source.path }).count == manifest.files.count else { throw UpgradeError.corrupt }
         let summary = folder(id).appendingPathComponent("Summary.json")
@@ -172,6 +181,7 @@ struct BatchStore: Sendable {
         var outcomes: [BatchOutcome] = []
         var counts = BatchCounts()
         for file in manifest.files {
+            if stop?.isCancelled == true { throw CancellationError() }
             let url = folder(id).appendingPathComponent(file.id.uuidString + ".json")
             let outcome = try PrivateDataFile.exists(url) ? decode(file.id.uuidString, as: BatchOutcome.self) :
                 BatchOutcome(id: file.id, state: .pending)
@@ -224,17 +234,42 @@ struct BatchRunner<Service: TrashService> {
     let executor: CleaningExecutor<Service>
 
     func run(_ files: [FileSnapshot], stop: ScanCancellation,
+             validate: () throws -> Void = {},
              checkpoint: (String) -> Void = { _ in },
              progress: (BatchProgress) -> Void) throws -> BatchReport {
+        let manifest = BatchManifest(id: UUID(), createdAt: Date(), files: files.map { BatchFile(id: UUID(), source: $0) })
+        return try perform(manifest, stop: stop, validate: validate, checkpoint: checkpoint, progress: progress)
+    }
+
+    func restore(_ records: [FileOperation], parents: [UUID: RestoreParent]? = nil, stop: ScanCancellation, checkpoint: (String) -> Void = { _ in },
+                 progress: (BatchProgress) -> Void) throws -> BatchReport {
+        let manifest = BatchManifest(formatVersion: 2, id: UUID(), createdAt: Date(),
+            files: records.map { BatchFile(id: $0.id, source: $0.source, trash: $0.trashSnapshot,
+                                           parent: parents?[$0.id] ?? RestoreParent($0.source)) })
+        return try perform(manifest, stop: stop, validate: {
+            let current = try executor.store.recent(stop: stop)
+            let byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+            let pending = try PendingEvidence.load(records: current, batches: store, stop: stop)
+            for record in records {
+                if stop.isCancelled { throw CancellationError() }
+                guard (parents == nil || parents?[record.id] != nil), record.state == .trashed, let live = byID[record.id], live.state == .trashed,
+                      live.source == record.source, live.trashSnapshot == record.trashSnapshot,
+                      !pending.conflicts(record.source) else { throw ReviewError.conflict }
+            }
+        }, checkpoint: checkpoint, progress: progress)
+    }
+
+    private func perform(_ manifest: BatchManifest, stop: ScanCancellation, validate: () throws -> Void,
+                         checkpoint: (String) -> Void, progress: (BatchProgress) -> Void) throws -> BatchReport {
         try CompatibilityGuard.check(store.base)
         // Separate run lease prevents concurrent batches without nesting the per-file mutation lock.
         let runLease = try OperationLease(directory: store.directory)
         defer { withExtendedLifetime(runLease) {} }
-        let manifest = BatchManifest(id: UUID(), createdAt: Date(), files: files.map { BatchFile(id: UUID(), source: $0) })
+        try validate()
         try store.create(manifest)
         checkpoint("created")
         var outcomes = manifest.files.map { BatchOutcome(id: $0.id, state: .pending) }
-        var counts = BatchCounts(pending: files.count)
+        var counts = BatchCounts(pending: manifest.files.count)
         var header = BatchHeader(id: manifest.id, state: .running)
         var lastUpdate = Date.distantPast
         func emit(_ stage: CleanupStage, _ path: String, force: Bool = false) {
@@ -255,14 +290,27 @@ struct BatchRunner<Service: TrashService> {
             checkpoint("in-flight")
             var outcome: BatchOutcome
             do {
-                _ = try executor.apply(file.source, id: file.id) { emit($0, file.source.path) }
+                if manifest.restoring {
+                    emit(.validating, file.source.path)
+                    _ = try executor.restore(file.id, expected: file) { stage in
+                        emit(stage == "restore-intent" ? .moving : .committing, file.source.path)
+                        checkpoint(stage)
+                    }
+                } else {
+                    _ = try executor.apply(file.source, id: file.id) { emit($0, file.source.path) }
+                }
                 outcome = BatchOutcome(id: file.id, state: .moved)
             } catch {
                 // Per-file intent is authoritative; a moved-but-uncommitted file stays uncertain.
                 let state: BatchItemState
                 do {
                     let record = try executor.store.find(file.id)
-                    if let record, record.source != file.source { state = .attention }
+                    if manifest.restoring {
+                        if let record, record.source == file.source, record.trashSnapshot == file.trash,
+                           record.state == .trashed {
+                            state = error is PlanError ? .skipped : .failed
+                        } else { state = .attention }
+                    } else if let record, record.source != file.source { state = .attention }
                     else if record?.state == .trashed { state = .moved }
                     else if record?.state == .prepared || record?.state == .restoring { state = .attention }
                     else if error is PlanError || error is IgnoreError { state = .skipped }
@@ -279,6 +327,10 @@ struct BatchRunner<Service: TrashService> {
                 break
             }
             emit(.committing, file.source.path)
+            if manifest.restoring && outcome.state == .failed {
+                header.message = "恢复出现错误，已停止后续文件，请核对记录。"
+                break
+            }
             if outcome.state == .attention {
                 header.message = "存在需核对项目，未启动后续文件。请核对逐文件日志，不要直接重试。"
                 break
@@ -299,14 +351,20 @@ struct BatchRunner<Service: TrashService> {
         defer { withExtendedLifetime(runLease) {} }
         let saved = try store.load(id)
         guard saved.header.state == .running || saved.outcomes.contains(where: { [.inFlight, .attention].contains($0.state) }) else { return saved }
-        let sources = Dictionary(uniqueKeysWithValues: saved.manifest.files.map { ($0.id, $0.source) })
+        let sources = Dictionary(uniqueKeysWithValues: saved.manifest.files.map { ($0.id, $0) })
         for item in saved.outcomes where [.inFlight, .attention].contains(item.state) {
             var outcome = BatchOutcome(id: item.id, state: .attention, reason: "文件日志缺失或不完整，需要人工核对")
-            if let existing = try executor.store.find(item.id), existing.source != sources[item.id] {
+            if let existing = try executor.store.find(item.id),
+               existing.source != sources[item.id]?.source ||
+               (saved.manifest.restoring && existing.trashSnapshot != sources[item.id]?.trash) {
                 outcome.reason = "批次清单与逐文件日志的身份不一致，未核对其他记录。"
             } else if try executor.store.find(item.id) != nil {
                 let record = try executor.reconcile(item.id)
-                outcome.state = [.trashed, .restored].contains(record.state) ? .moved : (record.state == .failed ? .failed : .attention)
+                if saved.manifest.restoring {
+                    outcome.state = record.state == .restored ? .moved : (record.state == .trashed ? .skipped : .attention)
+                } else {
+                    outcome.state = [.trashed, .restored].contains(record.state) ? .moved : (record.state == .failed ? .failed : .attention)
+                }
                 outcome.reason = record.message ?? "中断后核对"
             }
             try store.write(outcome, batch: id)

@@ -18,6 +18,7 @@ final class FileQueryModel: ObservableObject {
     var firstRow: Int { rows.isEmpty ? 0 : (page - 1) * pageSize + 1 }
     var lastRow: Int { min(page * pageSize, rows.count) }
     private var matchingPaths: Set<String> = []
+    @Published private(set) var bulkNotice = ""
     private var index: FileQueryIndex?
     private var revision: UUID?
     private var generation = UUID()
@@ -38,6 +39,7 @@ final class FileQueryModel: ObservableObject {
         self.generation = generation
         let cancellation = ScanCancellation()
         token = cancellation
+        bulkNotice = ""
         loading = true
         error = ""
         let rebuild = self.revision != revision
@@ -92,11 +94,13 @@ final class FileQueryModel: ObservableObject {
 
     func setPage(_ value: Int) {
         guard !loading, error.isEmpty else { return }
+        bulkNotice = ""
         page = min(max(1, value), pageCount)
         refreshPage()
     }
     func setPageSize(_ value: Int) {
         guard [50, 100, 200].contains(value), !loading, error.isEmpty else { return }
+        bulkNotice = ""
         pageSize = value
         page = 1
         refreshPage()
@@ -105,14 +109,22 @@ final class FileQueryModel: ObservableObject {
         visible = Array(rows.dropFirst((page - 1) * pageSize).prefix(pageSize))
         updateSelection(selection)
     }
-    func selectingPage(_ paths: Set<String>, included: Bool) -> Set<String> {
+    private func adding(_ scope: Set<String>, to paths: Set<String>, eligible: Set<String>) -> Set<String> {
+        let added = scope.subtracting(paths)
+        let included = added.intersection(eligible)
+        bulkNotice = "新增 \(included.count) 项，跳过 \(added.count - included.count) 项需逐项核对"
+        return paths.union(included)
+    }
+    func selectingPage(_ paths: Set<String>, included: Bool, eligible: Set<String> = []) -> Set<String> {
         guard !loading, error.isEmpty else { return paths }
         let pagePaths = Set(visible.map(\.path))
-        return included ? paths.union(pagePaths) : paths.subtracting(pagePaths)
+        bulkNotice = ""
+        return included ? adding(pagePaths, to: paths, eligible: eligible) : paths.subtracting(pagePaths)
     }
-    func selectingMatches(_ paths: Set<String>) -> Set<String> {
+    func selectingMatches(_ paths: Set<String>, eligible: Set<String>, included: Bool = true) -> Set<String> {
         guard !loading, error.isEmpty else { return paths }
-        return paths.union(matchingPaths)
+        bulkNotice = ""
+        return included ? adding(matchingPaths, to: paths, eligible: eligible) : paths.subtracting(matchingPaths)
     }
     func updateSelection(_ paths: Set<String>) {
         selection = paths

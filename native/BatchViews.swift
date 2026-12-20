@@ -13,7 +13,7 @@ struct BatchExecutionView: View {
             if let event = model.batchProgress {
                 let counts = event.counts
                 Text("批次 \(event.id.uuidString)").font(.caption).textSelection(.enabled)
-                Text("当前阶段：\(event.stage.title)")
+                Text("当前阶段：" + (model.restoringBatch && event.stage == .moving ? "原位恢复" : event.stage.title))
                 ProgressView(value: Double(counts.processed), total: Double(max(1, counts.total)))
                     .progressViewStyle(BatchProgressStyle())
                     .accessibilityLabel("本批次处理进度")
@@ -30,7 +30,7 @@ struct BatchExecutionView: View {
             if let report = model.batchReport, !report.header.message.isEmpty {
                 Text(report.header.message).foregroundStyle(.orange).textSelection(.enabled)
             }
-            Text("停止只阻止后续文件，当前文件完成核验和日志提交后收尾。停止不是撤销，不会自动恢复已移动文件。")
+            Text(model.restoringBatch ? "停止只阻止后续恢复，不会撤销已恢复项。请在历史与恢复中核对。" : "停止只阻止后续文件，当前文件完成核验和日志提交后收尾。停止不是撤销，不会自动恢复已移动文件。")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
             HStack {
@@ -73,17 +73,17 @@ struct BatchItemsView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("本批次逐项结果").font(.title2)
+            Text(report.manifest.restoring ? "本批次恢复结果" : "本批次清理结果").font(.title2)
             Text("文件操作 ID 与逐项 ID 相同，可在操作历史中核对或恢复；不会自动重试。").font(.caption)
             List(report.manifest.files) { file in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(file.source.path).font(.caption).textSelection(.enabled)
-                    Text("\(outcomes[file.id]?.state.title ?? "未处理") · \(file.id.uuidString)").font(.caption2).textSelection(.enabled)
+                    Text("\(report.manifest.restoring && outcomes[file.id]?.state == .moved ? "已恢复" : outcomes[file.id]?.state.title ?? "未处理") · \(file.id.uuidString)").font(.caption2).textSelection(.enabled)
                     if let reason = outcomes[file.id]?.reason, !reason.isEmpty { Text(reason).font(.caption).foregroundStyle(.orange) }
                     if let operation = operations[file.id] {
                         Text("关联操作日志：\(operation.state.rawValue)").font(.caption)
                         if let destination = operation.trashPath { Text("记录的废纸篓路径：" + destination).font(.caption2).textSelection(.enabled) }
-                        if let message = operation.message { Text(message).font(.caption).foregroundStyle(.secondary) }
+                        if let message = operation.message { Text(DesktopStyle.operationReason(message)).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -95,7 +95,7 @@ struct BatchItemsView: View {
             let ids = Set(report.manifest.files.map(\.id))
             do {
                 operations = try await Task.detached {
-                    let records = try ids.compactMap { try OperationStore.application.find($0) }
+                    let records = try OperationStore.application.recent().filter { ids.contains($0.id) }
                     return Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
                 }.value
             } catch { self.error = "关联日志读取失败：" + error.localizedDescription }

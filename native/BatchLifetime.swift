@@ -42,8 +42,8 @@ final class BatchWindowRegistry {
 
     func confirmStop(_ action: String) -> Bool {
         let alert = NSAlert()
-        alert.messageText = "清理仍在进行，是否停止后\(action)？"
-        alert.informativeText = "当前文件将先完成核验和日志提交，再停止后续处理。不会撤销已移动文件，也不会静默在后台继续清理。"
+        alert.messageText = "文件操作仍在进行，是否停止后\(action)？"
+        alert.informativeText = "当前文件将先完成核验和日志提交，再停止后续处理。不会撤销已移动文件，也不会静默在后台继续操作。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "继续查看")
         alert.addButton(withTitle: "停止后\(action)")

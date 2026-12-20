@@ -4,12 +4,15 @@
 
 一个以谨慎、透明、可复核为原则的 macOS 本地清理工具。
 当前主要使用方式是原生 SwiftUI 桌面应用：扫描已知缓存与日志区域，查看明细，
-手动勾选后移入系统废纸篓，并通过操作历史逐项恢复。
+手动选择并通过预检、最终确认后移入系统废纸篓，可从“历史与恢复”核对和原位恢复。
 
-> **本文对应 0.4.1（build 6）桌面测试版，不是稳定正式版。**
+> **本文对应 0.5.0（build 7）桌面测试版，不是稳定正式版。**
 > 支持 Apple Silicon，要求 macOS 13 或以上。不需要 Python 或 Web 服务。
 > 安装包使用 ad hoc 签名，尚未获得 Developer ID 签名与 Apple 公证。
 > 不承诺绝对不会误删；缓存目录和年龄阈值不能证明文件一定可以清理。
+
+**0.5.0 新增**：逐文件用途与风险提示、批量选择保护、统一预检，以及可停止的批量恢复。
+升级后请勿再使用旧版写入同一数据目录。详见 [变更说明](RELEASE_NOTES_V0.5.0.md)。
 
 0.4.0 在 0.3.0 的基础上加入扫描覆盖报告、可取消查询、完整选择确认和安全清理批次。
 0.4.1 在此基础上改进分页、批量选择和底部统计。
@@ -19,17 +22,25 @@
 
 ## 下载与安装
 
-### 0.4.1 预发布测试包（推荐）
+### 0.5.0 测试包（Apple Silicon）
 
-- [下载 Apple Silicon DMG](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.4.1-preview.1/SafeCleanMac-0.4.1-preview-arm64.dmg)
-- [下载 SHA-256 校验文件](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.4.1-preview.1/SafeCleanMac-0.4.1-preview-arm64.dmg.sha256)
+- [下载 0.5.0 DMG](https://github.com/linmumu0205/safe_clean_mac/raw/refs/heads/main/packages/v0.5.0/SafeCleanMac-0.5.0-preview-arm64.dmg) · [下载校验文件](https://github.com/linmumu0205/safe_clean_mac/raw/refs/heads/main/packages/v0.5.0/SafeCleanMac-0.5.0-preview-arm64.dmg.sha256)
+- [仓库安装包与校验文件](packages/v0.5.0/) · [GitHub 预发布列表](https://github.com/linmumu0205/safe_clean_mac/releases)（查找 `v0.5.0-preview.1`）
+- SHA-256：`e320e70b0ce5b20ce57b1ef23a5d6e3bf44804db73e2ae683521aaaaf38c3dbc`
+
+### 历史版本与安装说明
+
+- [0.4.1 Apple Silicon DMG](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.4.1-preview.1/SafeCleanMac-0.4.1-preview-arm64.dmg)
+- [0.4.1 SHA-256 校验文件](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.4.1-preview.1/SafeCleanMac-0.4.1-preview-arm64.dmg.sha256)
 - [0.4.1 Release 与版本说明](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.4.1-preview.1)
 - [0.4.0 历史预发布与安装包](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.4.0-preview.1)
 
-测试包保存在 `packages/v0.4.1/`，与本轮验收的本地包字节一致。也可以先审查源码，
+历史包仍保存在 `packages/v0.4.0/` 和 `packages/v0.4.1/`。也可以先审查源码，
 运行 `bash scripts/build-macos.sh --preview` 本机构建，产物位于 `dist/`。
-Release 附件与仓库保留副本为同一验收包，均未经过 Apple 公证。
-标签分别为 `v0.4.0-preview.1` 和 `v0.4.1-preview.1`，各自指向对应版本的源代码提交。
+历史 Release 附件与仓库保留副本为同一验收包，均未经过 Apple 公证。
+历史标签分别为 `v0.4.0-preview.1` 和 `v0.4.1-preview.1`，各自指向对应版本的源代码提交。
+
+### 安装与校验
 
 1. 打开 DMG，将 `Safe Clean Mac.app` 拖入 `Applications`。
 2. 推出磁盘映像，从“应用程序”打开 Safe Clean Mac。
@@ -45,22 +56,28 @@ Release 附件与仓库保留副本为同一验收包，均未经过 Apple 公�
 在终端进入下载目录检查文件完整性：
 
 ```bash
-shasum -a 256 -c SafeCleanMac-0.4.1-preview-arm64.dmg.sha256
+shasum -a 256 -c SafeCleanMac-0.5.0-preview-arm64.dmg.sha256
 ```
 
 显示 `OK` 表示与发布摘要一致，不代表软件已经过 Apple 公证。
 
-0.4.1 的完整摘要随安装包的 `.sha256` 文件提供，打包验收记录见
-[0.4.1 验收说明](VALIDATION_V0.4.1.md)。旧版安装包保留在 `packages/v0.4.0/`。
+[查看 0.5.0 本地验收与性能记录](VALIDATION_V0.5.0.md)。
 
 ## 使用方式
 
-### 0.4.1 分页与批量选择
+### 如何选择
 
-文件审查已改为底部统计与分页，每页可选 50/100/200 项，并明确区分“全选本页”和
-“选择全部匹配结果”。翻页与搜索保留全局选择，仍先审查完整清单，再最终确认。
-这是内存展示分页，不是存储分页。详见 [界面设计与检查记录](UI_REVIEW_PAGINATION.md)。
-支持输入页码后按 Return 跳转，搜索或每页数量变化时返回首页；本节优化包含在 0.4.1 中。
+| 文件提示 | 批量选择 | 需要注意 |
+| --- | --- | --- |
+| 构建派生数据 | 可选入 | 可能需要重新构建 |
+| 日志与排障 | 可选入 | 移除会减少排障证据 |
+| 用途待核对 | 跳过 | 可能无法重建，先核对用途 |
+| 需额外关注 | 跳过 | 名称或路径存在媒体、文档等线索，先核对原件与备份 |
+
+规则不读取文件内容，不以年龄、扩展名或归属证明可删除。“全选本页”和“全部匹配”
+只新增允许批选的项，显示跳过数量。其余需点选单项、阅读说明并明确选择。
+取消本页、取消当前匹配和清除全部选择作用范围不同。排序和每页 50/100/200 项偏好会保留；
+翻页、搜索不会清空已选项。仍是内存展示分页，不是数据库分页。
 
 ### 桌面基本流程
 
@@ -71,10 +88,11 @@ shasum -a 256 -c SafeCleanMac-0.4.1-preview-arm64.dmg.sha256
    访问失败或中断会标记为不完整，不能将其理解为完整磁盘统计。
 4. **审查文件**：通过分类、搜索和排序定位区域，点击区域查看明细。
    文件默认不勾选；核对路径、用途、数量和大小，再分批选择。
-5. **确认清理**：先关闭相关应用，打开“完整已选清单”，检查跨区域及筛选隐藏的全部选择。
-   最终确认中的 Return 会返回检查；明确点击移动按钮才开始本批次。
-6. **必要时恢复**：在“操作历史”筛选可恢复项目并逐个恢复。
-   原路径已有文件或校验不一致时会拒绝恢复，不覆盖已有内容。
+5. **预检与确认**：在“完整已选清单”点击“开始预检”，核对全部选择、逻辑大小、风险与运行提示。
+   请自行关闭相关应用，必要时重新检查；未匹配到进程不代表文件未被占用。出现阻断先排查原因。
+   用途不明或需关注项需另行勾选已核对。明确点击最终“移入废纸篓”按钮才会开始。
+6. **核对与恢复**：从“历史与恢复”按批次或路径筛选，勾选可恢复项，点击“审查恢复”，
+   复核筛选外选择后再确认。原位置冲突不覆盖；来源缺失、父目录变化或证据不明时请保留记录并核对备份。
 
 ### 如何阅读批次结果
 
@@ -88,14 +106,14 @@ shasum -a 256 -c SafeCleanMac-0.4.1-preview-arm64.dmg.sha256
 | 需核对 | 日志或结果证据不完整，不能推断为成功或失败 |
 
 “已处理”只统计成功、跳过和失败。点击“逐项结果与关联日志”核对原路径和操作 ID；
-历史批次可从“操作历史”的“查看已存批次”打开，不会自动重试。
+历史批次可从“历史与恢复”的“查看批次结果”打开，不会自动重试。
 
 ### 停止、退出与恢复
 
 - “停止扫描”结束本轮扫描并保留部分结果，未扫描范围不会伪装为已完成。
 - “停止后续处理”不打断当前文件的移动或日志提交；等待当前文件收尾后，不再启动下一项。
-- 停止不是撤销。恢复已移动文件，需要在操作历史中明确选择恢复。
-- 清理中关闭窗口或退出时，可继续查看，或选择停止后等待安全收尾再关闭。
+- 停止不是撤销。“停止后续恢复”也只在文件间生效，不撤销已经完成的恢复。
+- 清理或恢复中关闭窗口或退出时，可继续查看，或选择停止后等待安全收尾再关闭。
 - Return 在最终确认中返回检查，Escape 安全取消；不会作为直接清理快捷键。
 - 异常结束后只核对日志，不自动续跑、重试或恢复；遇到“需核对”不要直接重复清理。
 
@@ -109,10 +127,10 @@ shasum -a 256 -c SafeCleanMac-0.4.1-preview-arm64.dmg.sha256
   未处理、执行中和需核对。没有剩余时间估算或自动重试。
 - “停止后续处理”等待当前文件的安全边界；停止不是撤销，不恢复已移动文件。
 - 清理中关闭窗口或退出会要求“继续查看／停止后关闭或退出”，不静默后台清理。
-- 重启会核对中断记录，不自动续跑。在“操作历史”的“查看已存批次”中查看批次详情。
+- 重启会核对中断记录，不自动续跑。在“历史与恢复”的“查看批次结果”中查看批次详情。
 - 仍为内存候选模型，0.4.1 提供每页 50/100/200 项展示分页，不是数据库分页；大规模候选仍会占用内存。
 
-本轮详情：[实现与性能验收](VALIDATION_V0.4.0.md)、[UI 实测记录](UI_ACCEPTANCE_V0.4.0.md)、
+0.4.0 历史详情：[实现与性能验收](VALIDATION_V0.4.0.md)、[UI 实测记录](UI_ACCEPTANCE_V0.4.0.md)、
 [本地测试版变更说明](RELEASE_NOTES_V0.4.0.md)。
 
 ### 保留：应用归属、说明和忽略
@@ -194,8 +212,8 @@ bash scripts/build-macos.sh --preview
 
 ```text
 dist/Safe Clean Mac.app
-dist/SafeCleanMac-0.4.1-preview-arm64.dmg
-dist/SafeCleanMac-0.4.1-preview-arm64.dmg.sha256
+dist/SafeCleanMac-0.5.0-preview-arm64.dmg
+dist/SafeCleanMac-0.5.0-preview-arm64.dmg.sha256
 ```
 
 其他检查：
@@ -205,17 +223,17 @@ dist/SafeCleanMac-0.4.1-preview-arm64.dmg.sha256
 xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
 
 # 只读挂载 DMG，验证包结构和应用签名完整性，完成后卸载
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.4.1-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.5.0-preview-arm64.dmg
 
-# 0.4 对照 0.3：10,000 个临时文件及 10k/100k 合成查询元数据
-bash scripts/benchmark-v040.sh
+# 可选性能对照（会在 dist 下短暂创建 1 万和 10 万个空夹具文件）
+bash scripts/benchmark-v050.sh
 
 # 独立界面预览：合成记录，不执行真实清理
 bash scripts/build-ui-preview.sh
 ```
 
-源码、构建脚本、测试与图标纳入 Git；0.4.1 经单独授权，将已核验的 DMG 与校验文件
-放入 `packages/v0.4.1/` 随代码推送。`dist/` 仍不提交，不上传构建缓存、日志、临时夹具
+源码、构建脚本、测试与图标纳入 Git；0.5.0 经单独授权，将已核验的 DMG 与校验文件
+放入 `packages/v0.5.0/` 随代码推送。`dist/` 仍不提交，不上传构建缓存、日志、临时夹具
 或个人操作记录。历史 GitHub Release 资产保留；新建标签或 Release 需要另行授权。
 正式签名、公证配置和已知限制见 [原生开发说明](native/README.md)。
 
@@ -236,6 +254,9 @@ python3 safe_clean_web.py
 
 ## 详细文档
 
+- [0.5.0 界面和交互约定](UI_SPEC_V0.5.0.md)
+- [0.5.0 测试与打包验收](VALIDATION_V0.5.0.md)
+- [0.5.0 变更说明](RELEASE_NOTES_V0.5.0.md)
 - [0.4.1 测试与打包验收](VALIDATION_V0.4.1.md)
 - [0.4.1 变更说明](RELEASE_NOTES_V0.4.1.md)
 - [分页与整体 UI 检查](UI_REVIEW_PAGINATION.md)

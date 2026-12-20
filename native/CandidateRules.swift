@@ -21,6 +21,7 @@ struct CandidateContext: Sendable {
     let evidence: String
     let confidence: String
     let explanation: CandidateExplanation
+    var risk: ReviewRisk = .unknown
 }
 
 enum CandidateRules {
@@ -70,7 +71,43 @@ enum CandidateRules {
     }
 }
 
+enum ReviewRisk: String, CaseIterable, Sendable {
+    case derived = "构建派生数据", log = "日志与排障", unknown = "用途待核对", personal = "需额外关注"
+    static let version = 1
+    var manual: Bool { self == .unknown || self == .personal }
+    var hint: String {
+        switch self {
+        case .derived: return "命中开发工具目录，可能需要重新构建。"
+        case .log: return "命中日志区域，移除会减少排障证据。"
+        case .unknown: return "无法确认用途或能否重建；请先在 Finder 核对并备份。"
+        case .personal: return "名称或路径有媒体、文档等线索，可能包含个人内容；请先核对原件和备份。"
+        }
+    }
+    private static let signals: Set<Substring> = [
+        "jpg", "jpeg", "png", "heic", "gif", "mp4", "mov", "m4v", "mp3", "m4a", "wav", "pdf",
+        "doc", "docx", "xlsx", "pptx", "zip", "sqlite", "db", "media", "attachments", "photos", "messages"
+    ]
+    static func classify(_ file: FileSnapshot, rule: String?) -> Self {
+        classify(relative: file.path.dropFirst(file.root.count + 1), rule: rule)
+    }
+
+    static func classify(relative: Substring, rule: String?) -> Self {
+        // A compound suffix is only a reason for extra caution, never proof of content.
+        let suffix = relative.lowercased()
+        if suffix.split(whereSeparator: { $0 == "/" || $0 == "." || $0 == "_" }).contains(where: signals.contains) {
+            return .personal
+        }
+        switch rule {
+        case "xcode-derived", "simulator-cache": return .derived
+        case "user-log", "crash-report": return .log
+        default: return .unknown
+        }
+    }
+}
+
 struct CandidateIndex: Sendable {
+    var bulkPaths: Set<String> = []
+    func riskFor(_ file: FileSnapshot) -> ReviewRisk { contexts[file.path]?.risk ?? .unknown }
     let contexts: [String: CandidateContext]
     let groups: [AreaResult]
     var categoryGroups: [String: [AreaResult]] = [:]
@@ -78,17 +115,30 @@ struct CandidateIndex: Sendable {
     var paths: Set<String> = []
 
     static func build(results: [AreaResult], home: URL, catalog: [String: AppIdentity]) -> CandidateIndex {
+        let capacity = results.reduce(0) { $0 + $1.candidates.count }
+        var bulk = Set<String>()
         var contexts: [String: CandidateContext] = [:]
         var snapshots: [String: FileSnapshot] = [:]
         var groups: [String: AreaResult] = [:]
         var groupedCategories: [String: [String: AreaResult]] = [:]
         var contextCache: [String: CandidateContext] = [:]
+        snapshots.reserveCapacity(capacity)
+        contexts.reserveCapacity(capacity)
         for area in results {
+            let prefixLength = area.path.count + 1
             for file in area.candidates where contexts[file.path] == nil {
-                let firstDirectory = file.path.dropFirst(file.root.count + 1).split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+                let relative = file.path.dropFirst(file.root == area.path ? prefixLength : file.root.count + 1)
+                let firstDirectory = String(relative.prefix(while: { $0 != "/" }))
                 let cacheKey = file.root + "|" + firstDirectory
-                let context = contextCache[cacheKey] ?? CandidateRules.context(file, home: home, catalog: catalog)
-                contextCache[cacheKey] = context
+                var context: CandidateContext
+                if let cached = contextCache[cacheKey] { context = cached }
+                else {
+                    context = CandidateRules.context(file, home: home, catalog: catalog)
+                    contextCache[cacheKey] = context
+                }
+                let risk = ReviewRisk.classify(relative: relative, rule: context.explanation.ruleID)
+                context.risk = risk
+                if !risk.manual { bulk.insert(file.path) }
                 contexts[file.path] = context
                 snapshots[file.path] = file
                 let id = context.owner.map { "application:" + $0.id } ?? "application:unknown"
@@ -130,7 +180,7 @@ struct CandidateIndex: Sendable {
             }
             categories[category] = rows
         }
-        return CandidateIndex(contexts: contexts, groups: sorted, categoryGroups: categories,
+        return CandidateIndex(bulkPaths: bulk, contexts: contexts, groups: sorted, categoryGroups: categories,
                               filesByPath: snapshots, paths: Set(snapshots.keys))
     }
 }

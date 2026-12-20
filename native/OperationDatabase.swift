@@ -6,11 +6,22 @@ final class OperationDatabase {
     private var isOpen = true
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    init(reading directory: URL) throws {
+        try CompatibilityGuard.check(directory.deletingLastPathComponent())
+        let url = directory.appendingPathComponent("operations.sqlite3")
+        db = try DatabaseUpgrade.open(url, readonly: true)
+        do { _ = try DatabaseUpgrade.schema(db) }
+        catch { sqlite3_close(db); isOpen = false; throw error }
+    }
+
     init(directory: URL) throws {
         let fm = FileManager.default
         try CompatibilityGuard.check(directory.deletingLastPathComponent())
         let databaseURL = directory.appendingPathComponent("operations.sqlite3")
         let existingVersion = try DatabaseUpgrade.inspect(databaseURL)
+        if existingVersion == nil,
+           let marker = try CompatibilityGuard.manifest(at: directory.deletingLastPathComponent()),
+           marker.minimumReader >= 3 { throw UpgradeError.database }
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("operations.sqlite3")
@@ -74,7 +85,7 @@ final class OperationDatabase {
         guard saved == SQLITE_DONE else { throw error(saved) }
     }
 
-    func read(id: UUID? = nil) throws -> [FileOperation] {
+    func read(id: UUID? = nil, stop: ScanCancellation? = nil) throws -> [FileOperation] {
         var statement: OpaquePointer?
         let sql = id == nil ? "SELECT id,payload FROM operations" : "SELECT id,payload FROM operations WHERE id=?"
         let code = sqlite3_prepare_v2(db, sql, -1, &statement, nil)
@@ -86,6 +97,7 @@ final class OperationDatabase {
         }
         var records: [FileOperation] = []
         while true {
+            if stop?.isCancelled == true { throw CancellationError() }
             let step = sqlite3_step(statement)
             if step == SQLITE_DONE { return records }
             guard step == SQLITE_ROW else { throw error(step) }

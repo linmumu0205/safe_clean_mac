@@ -16,6 +16,23 @@ enum ScanCategory: String, CaseIterable, Identifiable {
 }
 
 enum DesktopStyle {
+    @MainActor static func announce(_ text: String) {
+        guard !text.isEmpty, let window = NSApp?.keyWindow else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        #if SAFE_CLEAN_UI_PREVIEW
+        print("AX announcement requested:", text)
+        #endif
+    }
+    static func operationReason(_ message: String) -> String {
+        switch message {
+        case "Interrupted operation requires manual inspection": return "记录已中断，需要人工核对文件位置。"
+        case "Recovered completed restoration": return "已核对：文件恢复完成。"
+        case "Recovered interrupted trash operation": return "已核对：文件位于废纸篓。"
+        case "Permission denied": return "访问权限不足。"
+        default: return message
+        }
+    }
     static let appIcon: NSImage? = {
         guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") else { return nil }
         return NSImage(contentsOf: url)

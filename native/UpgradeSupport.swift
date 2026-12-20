@@ -17,9 +17,9 @@ enum UpgradeError: Error, LocalizedError {
 }
 
 enum AppDataVersion {
-    static let application = "0.4.1"
-    static let build = 6
-    static let reader = 2
+    static let application = "0.5.0"
+    static let build = 7
+    static let reader = 3
     static let database = 1
 }
 
@@ -194,7 +194,20 @@ enum DatabaseUpgrade {
     }
 
     static func migrate(_ url: URL) throws {
-        guard try PrivateDataFile.exists(url) else { return }
+        if !(try PrivateDataFile.exists(url)) {
+            // Before build 7 a never-used journal did not exist. Never manufacture an
+            // empty database when existing batch or WAL evidence requires one.
+            let batches = BatchStore(directory: url.deletingLastPathComponent().appendingPathComponent("Batches"))
+            guard try batches.identifiers(checkCompatibility: false).isEmpty,
+                  try !PrivateDataFile.exists(URL(fileURLWithPath: url.path + "-wal")),
+                  try !PrivateDataFile.exists(URL(fileURLWithPath: url.path + "-shm")) else { throw UpgradeError.database }
+            let empty = try open(url, readonly: false)
+            defer { sqlite3_close(empty) }
+            guard chmod(url.path, 0o600) == 0,
+                  sqlite3_exec(empty, "BEGIN IMMEDIATE; CREATE TABLE operations (id TEXT PRIMARY KEY, payload BLOB NOT NULL); PRAGMA user_version=1; COMMIT", nil, nil, nil) == SQLITE_OK
+            else { throw UpgradeError.database }
+            return
+        }
         let db = try open(url, readonly: false)
         defer { sqlite3_close(db) }
         guard try schema(db) == 0 else { return }
@@ -301,7 +314,7 @@ struct UpgradeCoordinator {
         let hasPending = try PrivateDataFile.exists(pendingURL)
         if let manifest, manifest.lastWriterBuild == AppDataVersion.build, !hasPending {
             let databaseVersion = try DatabaseUpgrade.inspect(databaseURL)
-            guard databaseVersion == nil || databaseVersion == manifest.databaseSchema else { throw UpgradeError.database }
+            guard databaseVersion == manifest.databaseSchema else { throw UpgradeError.database }
             return UpgradeResult(backup: nil, resumed: false)
         }
         let id: UUID

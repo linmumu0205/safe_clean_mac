@@ -19,7 +19,7 @@ private struct ThrowAfterMoveTrash: TrashService {
     }
 }
 
-private func batchFixtures(_ root: URL) throws -> (BatchStore, CleaningExecutor<TestTrash>, [FileSnapshot]) {
+func batchFixtures(_ root: URL) throws -> (BatchStore, CleaningExecutor<TestTrash>, [FileSnapshot]) {
     let fm = FileManager.default
     let cache = root.appendingPathComponent("Library/Caches")
     let trash = root.appendingPathComponent("Trash")
@@ -61,6 +61,7 @@ func runBatchTests(home: URL) throws {
     try store.write(BatchOutcome(id: mismatched.files[0].id, state: .inFlight), batch: mismatched.id)
     let mismatch = try BatchRunner(store: store, executor: executor).recover(mismatched.id)
     try expect(mismatch.counts.attention == 1 && mismatch.counts.moved == 0, "batch association must match exact file snapshot, not just operation UUID")
+    // The stop token must not interrupt the current file transaction.
     let (stopStore, stopExecutor, stopFiles) = try batchFixtures(home.appendingPathComponent("batch-stop"))
     let token = ScanCancellation()
     let stopping = CleaningExecutor(store: stopExecutor.store,
@@ -156,6 +157,7 @@ func runBatchTests(home: URL) throws {
     let backupReport = try backedBatch.load(report.id)
     try expect(backupReport.counts.moved == 3, "batch outcomes survive upgrade backup")
     var previous = try CompatibilityGuard.manifest(at: store.base)!
+    previous.minimumReader = 2
     previous.minimumWriterBuild = 5
     previous.lastWriterBuild = 5
     previous.applicationVersion = "0.4.0"
@@ -163,8 +165,8 @@ func runBatchTests(home: URL) throws {
     let upgraded = try UpgradeCoordinator(base: store.base, preferences: ScanPreferences(defaults: defaults)).prepare()
     try expect(upgraded.backup != nil, "0.4.0-compatible batch data receives verified backup on build upgrade")
     let current = try CompatibilityGuard.manifest(at: store.base)!
-    try expect(current.lastWriterBuild == AppDataVersion.build && current.minimumReader == 2,
-               "UI patch updates build guard without changing reader generation")
+    try expect(current.lastWriterBuild == AppDataVersion.build && current.minimumReader == 3,
+               "restore batches require reader 3")
     let retained = try store.load(report.id)
     try expect(retained.counts.moved == 3, "build upgrade preserves batch outcomes")
     try expect(rejected { try CompatibilityGuard.validate(current, reader: 2, build: 5) }, "old build cannot write newer metadata")

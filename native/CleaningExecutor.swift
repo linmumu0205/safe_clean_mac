@@ -41,12 +41,18 @@ struct OperationStore {
             .appendingPathComponent("Operations"))
     }
 
-    func recent() throws -> [FileOperation] {
+    func recent(stop: ScanCancellation? = nil) throws -> [FileOperation] {
         try CompatibilityGuard.check(directory.deletingLastPathComponent())
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        var info = stat()
+        if lstat(directory.path, &info) != 0 {
+            if errno == ENOENT { return [] }
+            throw UpgradeError.corrupt
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR, directory.resolvingSymlinksInPath().path == directory.path else { throw UpgradeError.corrupt }
         let legacy = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
             .map { url in
+                if stop?.isCancelled == true { throw CancellationError() }
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
                 else { throw CocoaError(.fileReadCorruptFile) }
                 return try loadLegacy(id)
@@ -56,9 +62,10 @@ struct OperationStore {
             guard byID[record.id] == nil else { throw CocoaError(.fileReadCorruptFile) }
             byID[record.id] = record
         }
-        if FileManager.default.fileExists(atPath: directory.appendingPathComponent("operations.sqlite3").path) {
-            for record in try OperationDatabase(directory: directory).read() { byID[record.id] = record }
-        }
+        if try PrivateDataFile.exists(directory.appendingPathComponent("operations.sqlite3")) {
+            for record in try OperationDatabase(reading: directory).read(stop: stop) { byID[record.id] = record }
+        } else if let marker = try CompatibilityGuard.manifest(at: directory.deletingLastPathComponent()),
+                  marker.minimumReader >= 3 { throw UpgradeError.database }
         return byID.values.sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -74,8 +81,8 @@ struct OperationStore {
 
     func find(_ id: UUID) throws -> FileOperation? {
         try CompatibilityGuard.check(directory.deletingLastPathComponent())
-        if FileManager.default.fileExists(atPath: directory.appendingPathComponent("operations.sqlite3").path),
-           let record = try OperationDatabase(directory: directory).read(id: id).first { return record }
+        if try PrivateDataFile.exists(directory.appendingPathComponent("operations.sqlite3")),
+           let record = try OperationDatabase(reading: directory).read(id: id).first { return record }
         guard try PrivateDataFile.exists(directory.appendingPathComponent(id.uuidString + ".json")) else { return nil }
         return try loadLegacy(id)
     }
@@ -127,7 +134,7 @@ struct CleaningExecutor<Service: TrashService> {
         return lstat(path, &value) != 0 && errno == ENOENT
     }
 
-    private func sameMovedFile(_ current: FileSnapshot, _ source: FileSnapshot) -> Bool {
+    func sameMovedFile(_ current: FileSnapshot, _ source: FileSnapshot) -> Bool {
         current.device == source.device && current.inode == source.inode &&
         current.size == source.size && current.modifiedSeconds == source.modifiedSeconds &&
         current.modifiedNanos == source.modifiedNanos
@@ -239,12 +246,18 @@ struct CleaningExecutor<Service: TrashService> {
         }
     }
 
-    func restore(_ id: UUID) throws -> FileOperation {
+    func restore(_ id: UUID, expected: BatchFile? = nil, checkpoint: (String) -> Void = { _ in }) throws -> FileOperation {
         let lease = try OperationLease(directory: store.directory)
         defer { withExtendedLifetime(lease) {} }
         try CompatibilityGuard.check(store.directory.deletingLastPathComponent())
         var operation = try store.load(id)
         try authorize(operation.source)
+        if let expected {
+            guard expected.id == id, expected.source == operation.source,
+                  expected.parent != nil, expected.parent == RestoreParent(operation.source),
+                  expected.trash == operation.trashSnapshot else { throw PlanError.changedFile }
+        }
+        guard eligibility(operation) == .ready else { throw PlanError.changedFile }
         guard operation.state == .trashed, let snapshot = operation.trashSnapshot,
               operation.trashPath == snapshot.path, snapshot.root == trashRoot.standardizedFileURL.path,
               sameMovedFile(snapshot, operation.source)
@@ -254,13 +267,22 @@ struct CleaningExecutor<Service: TrashService> {
         guard destination.deletingLastPathComponent().resolvingSymlinksInPath().path ==
               destination.deletingLastPathComponent().standardizedFileURL.path
         else { throw PlanError.redirectedPath }
-        // moveItem refuses an occupied destination, including dangling symlinks.
+        let parent = destination.deletingLastPathComponent()
+        guard let target = SCMRestoreTarget(path: destination.path) else { throw PlanError.redirectedPath }
+        func sameParent() -> Bool {
+            parent.resolvingSymlinksInPath().path == parent.path && target.matchesParent(parent.path) &&
+                (expected == nil || expected?.parent == RestoreParent(operation.source))
+        }
+        guard sameParent() else { throw PlanError.redirectedPath }
         operation.state = .restoring
         try store.write(operation)
         do {
-            try snapshot.revalidate()
+            checkpoint("restore-intent")
             let reference = try snapshot.operationReference()
-            try reference.move(to: destination.path)
+            guard sameParent() else { throw PlanError.redirectedPath }
+            try reference.move(toTarget: target)
+            checkpoint("restore-moved")
+            guard sameParent() else { throw PlanError.redirectedPath }
             let actualPath = destination.path
             operation.restoredPath = actualPath
             try store.write(operation)

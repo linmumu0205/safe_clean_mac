@@ -7,7 +7,6 @@
 #include <string.h>
 #include <stdio.h>
 
-#ifdef SCM_EXPERIMENTAL_RESTORE
 @interface SCMRestoreTarget ()
 @property(nonatomic, readonly) int directoryFD;
 @property(nonatomic, readonly) NSString *name;
@@ -33,6 +32,11 @@
 - (void)dealloc { if (_directoryFD >= 0) close(_directoryFD); }
 - (int)directoryFD { return _directoryFD; }
 - (NSString *)name { return _name; }
+- (BOOL)matchesParent:(NSString *)path {
+    struct stat pinned, current;
+    return fstat(_directoryFD, &pinned) == 0 && lstat(path.fileSystemRepresentation, &current) == 0 &&
+        S_ISDIR(current.st_mode) && current.st_dev == pinned.st_dev && current.st_ino == pinned.st_ino;
+}
 - (NSString *)actualPath {
     char parent[PATH_MAX];
     if (fcntl(_directoryFD, F_GETPATH, parent) < 0) return nil;
@@ -41,7 +45,6 @@
 }
 @end
 
-#endif
 
 @implementation SCMFileReference {
     NSURL *_reference;
@@ -87,35 +90,27 @@
     return [NSFileManager.defaultManager moveItemAtURL:_reference
         toURL:[NSURL fileURLWithPath:path] error:error];
 }
-#ifdef SCM_EXPERIMENTAL_RESTORE
 - (BOOL)moveToTarget:(SCMRestoreTarget *)target error:(NSError **)error {
     NSURL *current = _reference.filePathURL;
-    char resolved[PATH_MAX];
-    int parentFD = -1;
-    int failure = EINVAL;
-    if (_verified && current && realpath(current.fileSystemRepresentation, resolved)) {
-        NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
-        parentFD = open(path.stringByDeletingLastPathComponent.fileSystemRepresentation,
-                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (parentFD >= 0) {
-            struct stat value;
-            if (fstatat(parentFD, path.lastPathComponent.fileSystemRepresentation, &value, AT_SYMLINK_NOFOLLOW) == 0 &&
-                S_ISREG(value.st_mode) && value.st_dev == _verifiedIdentity.st_dev &&
-                value.st_ino == _verifiedIdentity.st_ino && value.st_size == _verifiedIdentity.st_size &&
-                value.st_mtimespec.tv_sec == _verifiedIdentity.st_mtimespec.tv_sec &&
-                value.st_mtimespec.tv_nsec == _verifiedIdentity.st_mtimespec.tv_nsec) {
-                if (renameatx_np(parentFD, path.lastPathComponent.fileSystemRepresentation,
-                                 target.directoryFD, target.name.fileSystemRepresentation, RENAME_EXCL) == 0) {
-                    close(parentFD);
-                    return YES;
-                }
-                failure = errno;
-            } else { failure = ESTALE; }
-        } else { failure = errno; }
+    int failure = ESTALE;
+    // Do not enumerate or open the user's Trash directory. Check the exact file
+    // reference immediately before an exclusive rename into the pinned parent.
+    struct stat value;
+    char original[PATH_MAX], resolved[PATH_MAX];
+    if (_verified && current && realpath(current.fileSystemRepresentation, resolved) &&
+        realpath(_initialPath.fileSystemRepresentation, original) && !strcmp(original, resolved) &&
+        lstat(current.fileSystemRepresentation, &value) == 0 && S_ISREG(value.st_mode) &&
+        value.st_dev == _verifiedIdentity.st_dev && value.st_ino == _verifiedIdentity.st_ino &&
+        value.st_size == _verifiedIdentity.st_size &&
+        value.st_mtimespec.tv_sec == _verifiedIdentity.st_mtimespec.tv_sec &&
+        value.st_mtimespec.tv_nsec == _verifiedIdentity.st_mtimespec.tv_nsec &&
+        value.st_ctimespec.tv_sec == _verifiedIdentity.st_ctimespec.tv_sec &&
+        value.st_ctimespec.tv_nsec == _verifiedIdentity.st_ctimespec.tv_nsec) {
+        if (renameatx_np(AT_FDCWD, current.fileSystemRepresentation,
+                         target.directoryFD, target.name.fileSystemRepresentation, RENAME_EXCL) == 0) return YES;
+        failure = errno;
     }
-    if (parentFD >= 0) close(parentFD);
     if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:failure userInfo:nil];
     return NO;
 }
-#endif
 @end

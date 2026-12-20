@@ -12,20 +12,17 @@ typedef struct {
 } SCMFileIdentity;
 
 NS_ASSUME_NONNULL_BEGIN
-#ifdef SCM_EXPERIMENTAL_RESTORE
 @interface SCMRestoreTarget : NSObject
 - (nullable instancetype)initWithPath:(NSString *)path;
 @property(nonatomic, readonly, nullable) NSString *actualPath;
+- (BOOL)matchesParent:(NSString *)path;
 @end
-#endif
 
 @interface SCMFileReference : NSObject
 - (nullable instancetype)initWithPath:(NSString *)path;
 - (BOOL)matchesIdentity:(SCMFileIdentity)identity;
 - (nullable NSString *)trashWithError:(NSError **)error NS_SWIFT_NAME(trash());
 - (BOOL)moveToPath:(NSString *)path error:(NSError **)error NS_SWIFT_NAME(move(to:));
-#ifdef SCM_EXPERIMENTAL_RESTORE
 - (BOOL)moveToTarget:(SCMRestoreTarget *)target error:(NSError **)error NS_SWIFT_NAME(move(toTarget:));
-#endif
 @end
 NS_ASSUME_NONNULL_END

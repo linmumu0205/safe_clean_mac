@@ -11,7 +11,7 @@ xcrun swiftc "${COMMON[@]}" dist/legacy-v030/*.swift native/Tests/BenchmarkV040.
 xcrun swiftc "${COMMON[@]}" -D BENCHMARK_QUERY_INDEX \
   native/ScanCore.swift native/FileSnapshot.swift native/PlanStore.swift native/CandidateRules.swift \
   native/IgnorePolicy.swift native/OperationLease.swift native/UpgradeSupport.swift native/CleaningExecutor.swift \
-  native/OperationDatabase.swift native/ScanPreferences.swift native/CleanupBatch.swift native/FileQuery.swift \
+  native/OperationDatabase.swift native/ScanPreferences.swift native/CleanupBatch.swift native/ReviewSafety.swift native/FileQuery.swift \
   native/Tests/BenchmarkV040.swift -o "$OUT/Benchmark-v040"
 FIXTURE="$(mktemp -d "$ROOT/$OUT/benchmark-files.XXXXXX")"
 touch "$FIXTURE/.benchmark-fixture"

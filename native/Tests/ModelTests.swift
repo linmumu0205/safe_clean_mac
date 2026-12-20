@@ -24,6 +24,11 @@ struct ModelTests {
         model.selectedPaths = Set(area.candidates.map(\.path))
         precondition(model.activePaths.count == 2 && model.selectedBytes == 20 && model.selectedFiles.count == 2,
                      "Revision-built path/snapshot cache drives selection without per-query reconstruction")
+        let frozen = model.freeze()
+        precondition(model.currentReview(frozen))
+        model.selectedPaths = []
+        model.selectedPaths = Set(area.candidates.map(\.path))
+        precondition(!model.currentReview(frozen), "Reselection must invalidate an earlier review")
         model.ignoreApplication(owner)
         precondition(model.results[0].eligible == 1 && model.selectedPaths == [area.candidates[1].path])
         precondition(model.candidateIndex.groups.count == 1 && model.bytes == 10)
@@ -34,7 +39,7 @@ struct ModelTests {
         model.policyError = IgnoreError.corrupt.localizedDescription
         model.ignoreApplication(owner)
         precondition(model.ignorePolicy.applicationIDs.isEmpty, "Error state prevents policy changes")
-        model.clean(area.candidates)
+        model.clean(model.freeze())
         precondition(!model.planBusy && model.actionReport == nil, "Preview never runs file operations")
         model.policyError = ""
         model.selectedPaths = Set(area.candidates.map(\.path))
@@ -42,7 +47,7 @@ struct ModelTests {
         precondition(model.storageBlocked && model.selectedPaths.isEmpty)
         model.ignoreApplication(owner)
         precondition(model.ignorePolicy.applicationIDs.isEmpty, "Upgrade failure prevents config mutations")
-        model.clean(area.candidates)
+        model.clean(model.freeze())
         precondition(!model.planBusy && model.actionReport == nil)
         print("PASS: isolated model selection pruning, count updates, unignore, corruption guard and no mutation")
         try await runQueryModelTests()
@@ -62,12 +67,17 @@ struct ModelTests {
     query.submit(files: files, allowed: Set(files.map(\.path)), revision: revision, text: "", sort: .size)
     await query.completion!.value
     precondition(query.pageCount == 3 && query.visible.count == 50 && query.firstRow == 1 && query.lastRow == 50)
-    let chosen = query.selectingPage(["/outside/selected"], included: true)
+    let eligible = Set(files.map(\.path))
+    let limited = query.selectingMatches(["/outside/selected", "/pagination/0"], eligible: ["/pagination/1"])
+    precondition(limited.count == 3 && query.bulkNotice.contains("123"))
+    precondition(query.selectingMatches(limited, eligible: [], included: false) == ["/outside/selected"])
+    let chosen = query.selectingPage(["/outside/selected"], included: true, eligible: eligible)
     query.updateSelection(chosen)
     precondition(chosen.count == 51 && query.pageSelectedCount == 50 && query.selectedCount == 50)
     query.setPage(3)
+    precondition(query.bulkNotice.isEmpty, "Moving to another page clears the previous selection notice")
     precondition(query.visible.count == 25 && query.firstRow == 101 && query.lastRow == 125 && query.pageSelectedCount == 0)
-    let all = query.selectingMatches(chosen)
+    let all = query.selectingMatches(chosen, eligible: eligible)
     precondition(all.count == 126 && all.contains("/outside/selected"))
     let cleared = query.selectingPage(all, included: false)
     precondition(cleared.count == 101 && cleared.contains("/outside/selected"))
@@ -76,7 +86,7 @@ struct ModelTests {
     query.setPage(999)
     precondition(query.page == 2 && query.visible.count == 25)
     query.submit(files: files, allowed: Set(files.map(\.path)), revision: revision, text: "no-match", sort: .name)
-    precondition(query.selectingMatches(chosen) == chosen, "Updating results cannot change selection")
+    precondition(query.selectingMatches(chosen, eligible: eligible) == chosen, "Updating results cannot change selection")
     await query.completion!.value
     precondition(query.page == 1 && query.pageCount == 1 && query.firstRow == 0 && query.lastRow == 0 && query.matchingBytes == 0)
     print("PASS: pagination, page sizes, last/empty page, scoped bulk selection, outside-selection preservation and update guard")
@@ -95,7 +105,7 @@ struct ModelTests {
     precondition(registry.active.count == 2, "Quit includes every active window")
     registry.beginTermination()
     let blocked = ScanModel()
-    blocked.clean([])
+    blocked.clean(blocked.freeze())
     precondition(!blocked.batchActive && blocked.planStatus.contains("退出"), "Quit waiting forbids new batches in other windows")
     var completed = false
     let completion = Task { @MainActor in

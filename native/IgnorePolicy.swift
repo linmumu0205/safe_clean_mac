@@ -18,7 +18,7 @@ struct IgnoredDirectory: Codable, Hashable, Identifiable, Sendable {
     var id: String { root + "|" + path }
 }
 
-struct IgnorePolicy: Codable, Sendable {
+struct IgnorePolicy: Codable, Sendable, Equatable {
     var schemaVersion = 1
     var applicationIDs: Set<String> = []
     var directories: [IgnoredDirectory] = []

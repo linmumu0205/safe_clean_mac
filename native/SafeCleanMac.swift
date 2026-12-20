@@ -30,6 +30,12 @@ final class ScanModel: ObservableObject {
     @Published var actionReport: ActionReport?
     @Published var batchProgress: BatchProgress?
     @Published var batchReport: BatchReport?
+    @Published var restoringBatch = false
+    @Published var historyError = ""
+    @Published var eligibility: [UUID: RestoreEligibility] = [:]
+    @Published var historyGroups: [UUID: Set<UUID>] = [:]
+    private var restoreParents: [UUID: RestoreParent] = [:]
+    private var historyStop: ScanCancellation?
     @Published var batchActive = false
     @Published var batchStopping = false
     @Published var batchError = ""
@@ -51,7 +57,8 @@ final class ScanModel: ObservableObject {
     @Published var ignorePolicy = IgnorePolicy()
     @Published var policyError = ""
     @Published var policyRevision = UUID()
-    @Published var selectedPaths = Set<String>() { didSet { refreshSelectedSummary() } }
+    @Published var selectedPaths = Set<String>() { didSet { selectionRevision = UUID(); refreshSelectedSummary() } }
+    private(set) var selectionRevision = UUID()
     @Published private(set) var selectedFiles: [FileSnapshot] = []
     @Published private(set) var selectedBytes: Int64 = 0
     private var filesByPath: [String: FileSnapshot] = [:]
@@ -200,14 +207,47 @@ final class ScanModel: ObservableObject {
         return executor
     }
 
-    func clean(_ files: [FileSnapshot]) {
+    func freeze() -> FrozenReview {
+        FrozenReview(files: selectedFiles, revision: policyRevision, selection: selectionRevision,
+                     ignores: ignorePolicy, excluded: excludedAreas)
+    }
+
+    func currentReview(_ review: FrozenReview) -> Bool {
+        !planBusy && !running && !storageBlocked && policyError.isEmpty &&
+        !BatchWindowRegistry.shared.terminationPending && review.revision == policyRevision &&
+        review.selection == selectionRevision && review.rules == ReviewRisk.version &&
+        review.ignores == ignorePolicy && review.excluded == excludedAreas && !review.files.isEmpty
+    }
+
+    nonisolated static func livePolicy(_ apps: [String: AppIdentity]) throws -> CandidatePolicy {
+        try CandidatePolicy(ignores: IgnoreStore.application.load(),
+            excludedAreas: ScanPreferences(defaults: .standard).validatedExcludedAreas(),
+            home: FileManager.default.homeDirectoryForCurrentUser, catalog: apps)
+    }
+
+    func clean(_ review: FrozenReview) {
+        startBatch(review: review, restores: [])
+    }
+
+    func restore(_ records: [FileOperation]) {
+        guard !records.isEmpty, records.allSatisfy({ eligibility[$0.id] == .ready }) else { return }
+        startBatch(review: nil, restores: records)
+    }
+
+    private func startBatch(review: FrozenReview?, restores: [FileOperation]) {
         guard !BatchWindowRegistry.shared.terminationPending else {
             planStatus = "应用正在等待安全退出，不能启动新批次。"
             return
         }
         guard !previewOnly else { return }
-        guard !running, !planBusy, !storageBlocked, policyError.isEmpty, !files.isEmpty else { return }
-        guard files == selectedFiles else { planStatus = "选择已变化，请重新确认完整清单。"; return }
+        guard !running, !planBusy, !storageBlocked, !batchActive else { return }
+        if let review {
+            guard currentReview(review), review.files == selectedFiles else {
+                planStatus = ReviewError.stale.localizedDescription
+                return
+            }
+        }
+        restoringBatch = review == nil
         planBusy = true
         batchActive = true
         batchStopping = false
@@ -219,26 +259,46 @@ final class ScanModel: ObservableObject {
         let generation = UUID()
         batchGeneration = generation
         let apps = catalog
+        let parents = restoreParents
         batchTask = Task {
             do {
                 let report = try await Task.detached {
-                    try BatchRunner(store: .application, executor: Self.executor(respectExclusions: true, catalog: apps))
-                        .run(files, stop: stop) { event in
-                            Task { @MainActor in
-                                guard self.batchGeneration == generation, self.batchActive else { return }
-                                self.batchProgress = event
-                            }
+                    let emit: (BatchProgress) -> Void = { event in
+                        Task { @MainActor in
+                            guard self.batchGeneration == generation, self.batchActive else { return }
+                            self.batchProgress = event
                         }
+                    }
+                    guard let review else {
+                        return try BatchRunner(store: .application, executor: Self.executor())
+                            .restore(restores, parents: parents, stop: stop, progress: emit)
+                    }
+                    var executor = Self.executor(respectExclusions: true, catalog: apps)
+                    executor.checkCleanupPolicy = { file in
+                        let policy = try Self.livePolicy(apps)
+                        try review.verify(policy)
+                        guard policy.permits(file) else { throw IgnoreError.ignored }
+                    }
+                    return try BatchRunner(store: .application, executor: executor)
+                        .run(review.files, stop: stop, validate: {
+                            try Preflight(operations: .application, batches: .application)
+                                .validate(review, policy: Self.livePolicy(apps),
+                                          roots: Set(executor.allowedRoots.map(\.path)), stop: stop)
+                        }, progress: emit)
                 }.value
-                let movedIDs = Set(report.outcomes.filter { $0.state == .moved }.map(\.id))
-                let movedPaths = Set(report.manifest.files.filter { movedIDs.contains($0.id) }.map { $0.source.path })
-                for index in results.indices { results[index].removeCandidates(paths: movedPaths) }
-                for index in rawResults.indices { rawResults[index].removeCandidates(paths: movedPaths) }
-                selectedPaths.subtract(movedPaths)
-                results.sort { $0.bytes > $1.bytes }
+                if !report.manifest.restoring {
+                    let movedIDs = Set(report.outcomes.filter { $0.state == .moved }.map(\.id))
+                    let movedPaths = Set(report.manifest.files.filter { movedIDs.contains($0.id) }.map { $0.source.path })
+                    for index in results.indices { results[index].removeCandidates(paths: movedPaths) }
+                    for index in rawResults.indices { rawResults[index].removeCandidates(paths: movedPaths) }
+                    selectedPaths.subtract(movedPaths)
+                    results.sort { $0.bytes > $1.bytes }
+                }
                 batchReport = report
                 batchProgress = BatchProgress(id: report.id, counts: report.counts, stage: .finished, path: "")
                 planStatus = report.header.state.title
+            } catch is CancellationError {
+                batchError = "已停止准备，没有启动文件操作。"
             } catch {
                 // Runner only throws before the first file is started.
                 batchError = "批次准备失败，未开始文件移动：" + error.localizedDescription
@@ -273,6 +333,7 @@ final class ScanModel: ObservableObject {
         }.value
         batchSummaries = summaries
         if batchReport == nil, let report = interrupted {
+            restoringBatch = report.manifest.restoring
             batchReport = report
             batchProgress = BatchProgress(id: report.id, counts: report.counts, stage: .finished, path: "")
         }
@@ -285,6 +346,7 @@ final class ScanModel: ObservableObject {
         Task {
             do {
                 let report = try await Task.detached { try BatchStore.application.load(id) }.value
+                restoringBatch = report.manifest.restoring
                 batchReport = report
                 batchProgress = BatchProgress(id: id, counts: report.counts, stage: .finished, path: "")
             } catch { planStatus = "批次读取失败：" + error.localizedDescription }
@@ -293,34 +355,49 @@ final class ScanModel: ObservableObject {
     }
 
     func refreshHistory() {
-        guard !previewOnly else { return }
-        guard !planBusy, !storageBlocked else { return }
+        guard !previewOnly, !planBusy, !running, !storageBlocked else { return }
         planBusy = true
+        historyError = ""
+        operations = []
+        eligibility = [:]
+        batchSummaries = []
+        historyGroups = [:]
+        restoreParents = [:]
+        let stop = ScanCancellation()
+        historyStop = stop
         Task {
+            defer { planBusy = false; historyStop = nil }
             do {
-                operations = try await Task.detached {
+                let result = try await Task.detached {
                     let executor = Self.executor()
-                    return try OperationStore.application.recent().map { try executor.reconcile($0.id) }
+                    let records = try executor.store.recent(stop: stop)
+                    var states: [UUID: RestoreEligibility] = [:]
+                    var parents: [UUID: RestoreParent] = [:]
+                    var groups: [UUID: Set<UUID>] = [:]
+                    var summaries: [BatchSummary] = []
+                    let lookup = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.source) })
+                    let pending = try PendingEvidence.load(records: records, batches: .application, stop: stop) { report in
+                        summaries.append(BatchSummary(report))
+                        groups[report.id] = Set(report.manifest.files.compactMap {
+                            lookup[$0.id] == $0.source ? $0.id : nil
+                        })
+                    }
+                    for op in records {
+                        if stop.isCancelled { throw CancellationError() }
+                        let state: RestoreEligibility = pending.conflicts(op.source) ? .uncertain : executor.eligibility(op)
+                        if state == .ready { parents[op.id] = RestoreParent(op.source) }
+                        states[op.id] = state == .ready && parents[op.id] == nil ? .parent : state
+                    }
+                    return (records, states, groups, parents, summaries.sorted { $0.createdAt > $1.createdAt })
                 }.value
-                try await loadBatchHistory()
-            } catch { planStatus = "历史读取失败：\(error.localizedDescription)" }
-            planBusy = false
+                guard !stop.isCancelled else { return }
+                (operations, eligibility, historyGroups, restoreParents, batchSummaries) = result
+            } catch is CancellationError { }
+            catch { historyError = "历史读取失败，请检查数据和权限后刷新：" + error.localizedDescription }
         }
     }
 
-    func restore(_ id: UUID) {
-        guard !previewOnly else { return }
-        guard !planBusy, !running, !storageBlocked else { return }
-        planBusy = true
-        Task {
-            do {
-                _ = try await Task.detached { try Self.executor().restore(id) }.value
-                planStatus = "文件已恢复"
-            } catch { planStatus = "恢复失败：\(error.localizedDescription)" }
-            planBusy = false
-            refreshHistory()
-        }
-    }
+    func cancelHistory() { historyStop?.cancel() }
 
     func savePlan() {
         guard !previewOnly else { return }
@@ -487,7 +564,13 @@ struct MainView: View {
         .sheet(isPresented: $showPlans) { SavedPlansView(model: model) }
         .sheet(isPresented: $showIgnores) { IgnoreManagementView(model: model) }
         .sheet(isPresented: $showCoverage) { CoverageDetailsView(entries: model.coverage) }
-        .sheet(isPresented: $showSelected) { SelectedFilesView(model: model, files: model.selectedFiles, revision: model.policyRevision) }
+        .sheet(isPresented: $showSelected) { SelectedFilesView(model: model) }
+        .onChange(of: model.batchStopping) { stopping in
+            if stopping { DesktopStyle.announce("正在停止，请等待当前文件收尾") }
+        }
+        .onChange(of: model.batchReport?.id) { _ in
+            if let report = model.batchReport { DesktopStyle.announce(report.header.state.title) }
+        }
         .task { model.refreshCandidates() }
         .onChange(of: query) { _ in updateHiddenSelection() }
         .onChange(of: grouping) { _ in updateHiddenSelection() }
@@ -536,7 +619,7 @@ struct MainView: View {
                     showScope = true; model.discoverAreas()
                 }
                 sideButton("忽略列表", symbol: "eye.slash") { showIgnores = true }
-                sideButton("操作历史", symbol: "clock.arrow.circlepath") {
+                sideButton("历史与恢复", symbol: "clock.arrow.circlepath") {
                     showHistory = true; model.refreshHistory()
                 }
             }
@@ -567,7 +650,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(showingBatch ? "批次处理" : "空间扫描").font(.system(size: 24, weight: .semibold))
+                    Text(showingBatch ? (model.restoringBatch ? "批次恢复" : "批次清理") : "空间扫描").font(.system(size: 24, weight: .semibold))
                     HStack(spacing: 6) {
                         Circle().fill(model.running ? DesktopStyle.accent : Color.secondary.opacity(0.5))
                             .frame(width: 6, height: 6)
@@ -577,7 +660,7 @@ struct MainView: View {
                 }
                 Spacer(minLength: 20)
                 if model.batchActive {
-                    Button(model.batchStopping ? "正在停止" : "停止后续处理") { model.stopBatch() }.disabled(model.batchStopping)
+                    Button(model.batchStopping ? "正在停止" : (model.restoringBatch ? "停止后续恢复" : "停止后续处理")) { model.stopBatch() }.disabled(model.batchStopping)
                 } else if model.running {
                     Button(action: model.stop) {
                         Label(model.stopping ? "正在停止" : "停止扫描", systemImage: "stop.fill")
@@ -677,7 +760,11 @@ struct FileReviewView: View {
     }
     @State private var confirm = false
     @StateObject private var queryModel = FileQueryModel()
-    @State private var sort = "size"
+    @AppStorage("review.sort") private var savedSort = "size"
+    @AppStorage("review.pageSize") private var savedSize = 50
+    private var sort: String { savedSort == "name" ? "name" : "size" }
+    @State private var manualFile: FileSnapshot?
+    @State private var clearAll = false
     @State private var pageDraft = "1"
 
     var body: some View {
@@ -692,31 +779,36 @@ struct FileReviewView: View {
             }
             HStack {
                 TextField("搜索文件路径", text: $query).textFieldStyle(.roundedBorder)
-                Picker("排序", selection: $sort) {
+                Picker("排序", selection: Binding(get: { sort }, set: { savedSort = $0 })) {
                     Text("大小优先").tag("size"); Text("名称顺序").tag("name")
                 }.frame(width: 155)
             }
             HStack {
                 Button(queryModel.pageSelectedCount == queryModel.visible.count && !queryModel.visible.isEmpty ? "取消本页选择" : "全选本页") {
-                    selected = queryModel.selectingPage(selected, included: queryModel.pageSelectedCount != queryModel.visible.count)
+                    selected = queryModel.selectingPage(selected, included: queryModel.pageSelectedCount != queryModel.visible.count, eligible: model.candidateIndex.bulkPaths)
                 }.disabled(queryModel.visible.isEmpty || queryModel.loading || !queryModel.error.isEmpty || model.planBusy)
                 Menu("批量选择") {
-                    Button("选择全部匹配结果（\(queryModel.rows.count) 项）") { selected = queryModel.selectingMatches(selected) }
+                    Button("全部匹配（范围 \(queryModel.rows.count) 项）") { selected = queryModel.selectingMatches(selected, eligible: model.candidateIndex.bulkPaths) }
+                    Button("取消当前匹配") { selected = queryModel.selectingMatches(selected, eligible: [], included: false) }
                     Button("取消本页选择") { selected = queryModel.selectingPage(selected, included: false) }
                     Divider()
-                    Button("清除全部选择（\(model.selectedFiles.count) 项）") { selected.removeAll() }
+                    Button("清除全部选择（\(model.selectedFiles.count) 项）") { clearAll = true }
                 }.fixedSize().disabled(queryModel.loading || !queryModel.error.isEmpty || model.planBusy)
                 Text("本页已选 \(queryModel.pageSelectedCount) / \(queryModel.visible.count)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if queryModel.loading { ProgressView().controlSize(.small); Text("正在更新，旧结果只读").font(.caption) }
             }
+            Text(queryModel.bulkNotice.isEmpty ? "批量仅新增派生数据和日志。其余项目请逐项查看说明。" : queryModel.bulkNotice)
+                .font(.callout).foregroundStyle(.secondary)
             ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
                 ForEach(queryModel.visible, id: \.path) { file in
                 HStack {
                 Toggle(isOn: Binding(get: { selected.contains(file.path) }, set: { value in
-                    if value { selected.insert(file.path) } else { selected.remove(file.path) }
+                    if !value { selected.remove(file.path) }
+                    else if model.candidateIndex.riskFor(file).manual { manualFile = file }
+                    else { selected.insert(file.path) }
                 })) {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -725,6 +817,9 @@ struct FileReviewView: View {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }.help(file.path)
                         Spacer()
+                        let risk = model.candidateIndex.riskFor(file)
+                        Label(risk.rawValue, systemImage: risk.manual ? "hand.raised" : "info.circle")
+                            .font(.callout).help(risk.hint).fixedSize()
                         Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
                     }.padding(.vertical, 5)
                 }.toggleStyle(.checkbox).disabled(model.planBusy || queryModel.loading || !queryModel.error.isEmpty)
@@ -755,7 +850,7 @@ struct FileReviewView: View {
             HStack {
                 Text("第 \(queryModel.firstRow)–\(queryModel.lastRow) 项 / 共 \(queryModel.rows.count.formatted()) 项").font(.caption).monospacedDigit()
                 Spacer()
-                Picker("每页", selection: Binding(get: { queryModel.pageSize }, set: queryModel.setPageSize)) {
+                Picker("每页", selection: Binding(get: { queryModel.pageSize }, set: { savedSize = $0; queryModel.setPageSize($0) })) {
                     Text("50 项").tag(50); Text("100 项").tag(100); Text("200 项").tag(200)
                 }.frame(width: 125)
                 Button { queryModel.setPage(queryModel.page - 1) } label: { Image(systemName: "chevron.left") }
@@ -792,11 +887,35 @@ struct FileReviewView: View {
             Text((queryModel.loading || !queryModel.error.isEmpty ? "查询未完成，隐藏项数量待核对。" :
                   "其他页已选 \(queryModel.selectedCount - queryModel.pageSelectedCount) 项 · 当前筛选外已选 \(model.selectedFiles.count - queryModel.selectedCount) 项。") + model.planStatus).font(.footnote).lineLimit(3)
         }.padding(24).frame(width: 900, height: 660).controlSize(.regular).tint(DesktopStyle.accent)
+        .onAppear { queryModel.setPageSize([50, 100, 200].contains(savedSize) ? savedSize : 50) }
+        .alert("清除所有应用、所有页和筛选外的选择？", isPresented: $clearAll) {
+            Button("取消", role: .cancel) {}
+            Button("清除全部选择", role: .destructive) { selected.removeAll() }
+        }
+        .sheet(isPresented: Binding(get: { manualFile != nil }, set: { if !$0 { manualFile = nil } })) {
+            if let file = manualFile {
+                VStack(alignment: .leading, spacing: 16) {
+                    ScrollView {
+                        CandidateExplanationView(file: file, model: model)
+                        Text(file.path).textSelection(.enabled)
+                    }
+                    HStack {
+                        Button("返回") { manualFile = nil }.keyboardShortcut(.cancelAction)
+                        Spacer()
+                        Button("已了解影响，仅选择此项") {
+                            if model.candidateIndex.filesByPath[file.path] == file { selected.insert(file.path) }
+                            manualFile = nil
+                        }.disabled(model.planBusy || queryModel.loading || !queryModel.error.isEmpty || !model.policyError.isEmpty)
+                    }
+                }.padding(24).frame(width: 620, height: 480)
+            }
+        }
         .task(id: query + "|" + sort + "|" + model.policyRevision.uuidString) {
             guard !Task.isCancelled else { return }
             queryModel.submit(files: area.candidates, allowed: model.activePaths,
                               revision: model.policyRevision, text: query, sort: FileQuerySort(rawValue: sort) ?? .size)
         }
+        .onChange(of: queryModel.bulkNotice) { DesktopStyle.announce($0) }
         .onChange(of: model.selectedPaths) { _ in queryModel.updateSelection(selected) }
         .onChange(of: queryModel.loading) { _ in queryModel.updateSelection(selected) }
         .onChange(of: queryModel.page) { pageDraft = String($0) }
@@ -805,7 +924,7 @@ struct FileReviewView: View {
         .interactiveDismissDisabled(model.planBusy)
         .sheet(item: $model.actionReport, onDismiss: { dismiss() }) { ActionReportView(report: $0) }
         .sheet(isPresented: $confirm) {
-            SelectedFilesView(model: model, files: model.selectedFiles, revision: model.policyRevision)
+            SelectedFilesView(model: model)
         }
     }
 }

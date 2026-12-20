@@ -71,17 +71,14 @@ struct ScanScopeView: View {
 }
 
 private enum HistoryFilter: String, CaseIterable, Identifiable {
-    case all = "全部"
-    case restorable = "可恢复"
-    case restored = "已恢复"
-    case attention = "需检查"
+    case all = "全部", restorable = "可恢复", restored = "已恢复", attention = "需检查"
     var id: String { rawValue }
-    func includes(_ state: OperationState) -> Bool {
+    func includes(_ state: RestoreEligibility) -> Bool {
         switch self {
         case .all: return true
-        case .restorable: return state == .trashed
+        case .restorable: return state == .ready
         case .restored: return state == .restored
-        case .attention: return state == .prepared || state == .restoring || state == .failed
+        case .attention: return state != .ready && state != .restored
         }
     }
 }
@@ -91,116 +88,135 @@ struct OperationHistoryView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter = HistoryFilter.all
     @State private var query = ""
+    @State private var batch: UUID?
+    @State private var chosen = Set<UUID>()
+    @State private var frozen: [FileOperation] = []
+    @State private var rows: [FileOperation] = []
+    @State private var searching = false
 
-    private var matching: [FileOperation] {
-        model.operations.filter {
-            filter.includes($0.state) &&
-            (query.isEmpty || $0.source.path.localizedCaseInsensitiveContains(query))
-        }
-    }
-    private func title(_ state: OperationState) -> String {
-        switch state {
-        case .prepared: return "中断记录 · 需要检查"
-        case .trashed: return "已移入废纸篓"
-        case .restoring: return "恢复中断 · 需要检查"
-        case .restored: return "已恢复"
-        case .failed: return "执行失败"
-        }
-    }
-    private func color(_ state: OperationState) -> Color {
-        switch state {
-        case .trashed: return .blue
-        case .restored: return DesktopStyle.accent
-        default: return .orange
-        }
-    }
-    private func message(_ text: String) -> String {
-        switch text {
-        case "Interrupted operation requires manual inspection": return "记录已中断，需要人工核对文件位置。"
-        case "Recovered completed restoration": return "已核对：文件恢复完成。"
-        case "Recovered interrupted trash operation": return "已核对：文件位于废纸篓。"
-        default: return text
-        }
+    private func status(_ op: FileOperation) -> RestoreEligibility {
+        model.eligibility[op.id] ?? .uncertain
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(DesktopStyle.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("操作历史").font(.title3.weight(.semibold))
-                    Text("\(model.operations.count) 条记录 · \(model.operations.filter { $0.state == .trashed }.count) 项可恢复")
-                        .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            if frozen.isEmpty { history } else { review }
+        }.padding(24).frame(width: 860, height: 590).tint(DesktopStyle.accent)
+            .onDisappear { model.cancelHistory() }
+            .onChange(of: searching) { active in
+                if !active { DesktopStyle.announce(model.historyError.isEmpty ? "历史核对完成，匹配 \(rows.count) 条" : "历史读取失败") }
+            }
+            .onChange(of: model.batchActive) { if $0 { dismiss() } }
+            .onChange(of: model.historyError) { value in
+                if !value.isEmpty { DesktopStyle.announce("历史读取失败，请检查后刷新") }
+            }
+    }
+
+    @ViewBuilder private var history: some View {
+        HStack {
+            Label("历史与恢复", systemImage: "clock.arrow.circlepath").font(.title2.bold())
+            Spacer()
+            if model.previewOnly { Text("隔离夹具 · 不操作文件") }
+            Button("刷新核对") { chosen = []; batch = nil; model.refreshHistory() }.disabled(model.planBusy)
+        }
+        HStack {
+            Picker("批次", selection: $batch) {
+                Text("全部操作记录").tag(nil as UUID?)
+                ForEach(model.batchSummaries) { item in
+                    Text((item.restoring ? "恢复 " : "清理 ") + item.createdAt.formatted() + " · " +
+                         item.state.title + " · \(item.counts.total) 项").tag(Optional(item.id))
                 }
-                Spacer()
-                if model.planBusy { ProgressView().controlSize(.small) }
-                Button(action: model.refreshHistory) { Image(systemName: "arrow.clockwise") }
-                    .help("刷新历史").disabled(model.planBusy)
             }
-            TextField("搜索文件路径", text: $query).textFieldStyle(.roundedBorder)
-            if !model.batchSummaries.isEmpty {
-                Menu("查看已存批次（\(model.batchSummaries.count)）") {
-                    ForEach(model.batchSummaries) { batch in
-                        Button("\(batch.createdAt.formatted()) · \(batch.state.title) · \(batch.counts.total) 项") {
-                            dismiss(); model.openBatch(batch.id)
-                        }
-                    }
-                }.disabled(model.planBusy)
+            if let batch {
+                Button("查看批次结果") { dismiss(); model.openBatch(batch) }.disabled(model.planBusy)
             }
-            if model.previewOnly {
-                Label("界面验收数据 · 文件操作已禁用", systemImage: "testtube.2")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            Picker("状态", selection: $filter) {
+        }
+        HStack {
+            TextField("搜索原文件路径", text: $query).textFieldStyle(.roundedBorder)
+            Picker("恢复资格", selection: $filter) {
                 ForEach(HistoryFilter.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).frame(width: 360)
-            Divider()
-            if matching.isEmpty {
-                BlankState(title: model.planBusy ? "正在读取记录…" : (model.operations.isEmpty ? "暂无操作记录" : "没有匹配的记录"),
-                           symbol: "clock.arrow.circlepath")
+            }.pickerStyle(.segmented).frame(width: 380)
+        }
+        Group {
+            if model.planBusy || searching {
+                ProgressView("正在核对记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !model.historyError.isEmpty {
+                BlankState(title: model.historyError, symbol: "exclamationmark.triangle")
+            } else if rows.isEmpty {
+                BlankState(title: model.operations.isEmpty ? "暂无操作记录" : "没有匹配的操作记录，请修改条件或查看批次结果", symbol: "magnifyingglass")
             } else {
-                List(matching) { operation in
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: operation.state == .restored ? "checkmark.circle" : "doc")
-                            .foregroundStyle(color(operation.state)).font(.title3).frame(width: 26)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(URL(fileURLWithPath: operation.source.path).lastPathComponent)
-                                .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            Text(operation.source.path).font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle).help(operation.source.path)
-                            HStack {
-                                Text(title(operation.state)).foregroundStyle(color(operation.state))
-                                Text(operation.createdAt.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
-                            }.font(.caption)
-                            if let path = operation.restoredPath, path != operation.source.path {
-                                Text("恢复位置：" + path).font(.caption).textSelection(.enabled).lineLimit(2)
-                            }
-                            if let text = operation.message {
-                                Text(message(text)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                            }
-                        }
-                        Spacer(minLength: 10)
-                        VStack(alignment: .trailing, spacing: 10) {
-                            Text(DesktopStyle.bytes(operation.source.size)).font(.callout).monospacedDigit()
-                            if operation.state == .trashed {
-                                Button { model.restore(operation.id) } label: {
-                                    Label("恢复", systemImage: "arrow.uturn.backward")
-                                }.disabled(model.planBusy || model.previewOnly)
-                            }
-                        }
-                    }.padding(.vertical, 8)
-                }.listStyle(.inset)
+                List(rows) { op in row(op) }
             }
-            Divider()
-            if !model.planStatus.isEmpty {
-                Text(model.planStatus).font(.footnote).textSelection(.enabled).lineLimit(3)
+        }.task(id: "\(query)|\(filter.rawValue)|\(batch?.uuidString ?? "")|\(model.planBusy)") {
+            guard !model.planBusy else { return }
+            searching = true
+            let records = model.operations, states = model.eligibility, text = query, scope = filter
+            let ids = batch.map { model.historyGroups[$0] ?? [] }
+            let worker = Task.detached {
+                var result: [FileOperation] = []
+                for op in records {
+                    if Task.isCancelled { return [] as [FileOperation] }
+                    if ids?.contains(op.id) != false, scope.includes(states[op.id] ?? .uncertain),
+                       text.isEmpty || op.source.path.localizedCaseInsensitiveContains(text) { result.append(op) }
+                }
+                return result
             }
-            HStack {
-                Text("\(matching.count) 条匹配").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.planBusy)
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            if !Task.isCancelled { rows = result; searching = false }
+        }
+        Divider()
+        HStack {
+            Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            Text("匹配 \(rows.count) 条 · 跨筛选已选 \(chosen.count) 项")
+            Spacer()
+            Button("清除全部恢复选择") { chosen.removeAll() }.disabled(chosen.isEmpty)
+            Button("审查恢复（\(chosen.count)）") {
+                frozen = model.operations.filter { chosen.contains($0.id) && status($0) == .ready }
+            }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty || model.planBusy || searching)
+        }
+    }
+
+    private func row(_ op: FileOperation) -> some View {
+        let state = status(op)
+        return HStack {
+            Toggle("选择恢复：" + op.source.path, isOn: Binding(get: { chosen.contains(op.id) }, set: { value in
+                if value && state == .ready { chosen.insert(op.id) } else { chosen.remove(op.id) }
+            })).labelsHidden().toggleStyle(.checkbox).disabled(state != .ready)
+                .accessibilityLabel("选择恢复：" + op.source.path).accessibilityValue(state.rawValue)
+            Text(op.source.path).lineLimit(1).truncationMode(.middle).help(op.source.path)
+                .textSelection(.enabled)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(state.rawValue + " · " + op.createdAt.formatted()).font(.headline)
+                Text(state.guidance).font(.callout).foregroundStyle(.secondary)
+                if let message = op.message { Text(DesktopStyle.operationReason(message)).lineLimit(2).help(DesktopStyle.operationReason(message)) }
             }
-        }.padding(24).frame(width: 840, height: 600).tint(DesktopStyle.accent)
-        .interactiveDismissDisabled(model.planBusy)
+        }.padding(.vertical, 7)
+    }
+
+    @ViewBuilder private var review: some View {
+        Label("原位恢复 · \(frozen.count) 项", systemImage: "arrow.uturn.backward.circle").font(.title2)
+        Text("含所有批次与筛选外的选择。执行前逐项核验；原位置冲突时不覆盖。")
+        List(frozen) { op in
+            VStack(alignment: .leading) {
+                Text(op.source.path).textSelection(.enabled)
+                Text("操作记录：" + op.id.uuidString).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        HStack {
+            Button("返回核对") { frozen = [] }.keyboardShortcut(.cancelAction)
+            Spacer()
+            Button("继续确认恢复") {
+                let alert = NSAlert()
+                alert.messageText = "恢复到原位置（\(frozen.count) 项）？"
+                alert.informativeText = "不覆盖现有文件。Return 或 Escape 返回核对。"
+                alert.addButton(withTitle: "返回核对").keyEquivalent = "\r"
+                let restore = alert.addButton(withTitle: "原位恢复（\(frozen.count) 项）")
+                restore.keyEquivalent = ""
+                restore.isEnabled = !model.previewOnly
+                guard alert.runCancellableModal() == .alertSecondButtonReturn else { return }
+                model.restore(frozen)
+            }.buttonStyle(.borderedProminent).disabled(model.planBusy || model.storageBlocked)
+        }
     }
 }
