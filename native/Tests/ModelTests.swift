@@ -39,7 +39,7 @@ struct ModelTests {
         model.policyError = IgnoreError.corrupt.localizedDescription
         model.ignoreApplication(owner)
         precondition(model.ignorePolicy.applicationIDs.isEmpty, "Error state prevents policy changes")
-        model.clean(model.freeze())
+        precondition(!model.currentReview(model.freeze()))
         precondition(!model.planBusy && model.actionReport == nil, "Preview never runs file operations")
         model.policyError = ""
         model.selectedPaths = Set(area.candidates.map(\.path))
@@ -47,11 +47,12 @@ struct ModelTests {
         precondition(model.storageBlocked && model.selectedPaths.isEmpty)
         model.ignoreApplication(owner)
         precondition(model.ignorePolicy.applicationIDs.isEmpty, "Upgrade failure prevents config mutations")
-        model.clean(model.freeze())
+        precondition(!model.currentReview(model.freeze()))
         precondition(!model.planBusy && model.actionReport == nil)
         print("PASS: isolated model selection pruning, count updates, unignore, corruption guard and no mutation")
         try await runQueryModelTests()
         await runPaginationTests()
+        await runReviewSessionTests()
         await runQueryErrorTests()
         await runLifetimeTests()
     }
@@ -67,18 +68,14 @@ struct ModelTests {
     query.submit(files: files, allowed: Set(files.map(\.path)), revision: revision, text: "", sort: .size)
     await query.completion!.value
     precondition(query.pageCount == 3 && query.visible.count == 50 && query.firstRow == 1 && query.lastRow == 50)
-    let eligible = Set(files.map(\.path))
-    let limited = query.selectingMatches(["/outside/selected", "/pagination/0"], eligible: ["/pagination/1"])
-    precondition(limited.count == 3 && query.bulkNotice.contains("123"))
-    precondition(query.selectingMatches(limited, eligible: [], included: false) == ["/outside/selected"])
-    let chosen = query.selectingPage(["/outside/selected"], included: true, eligible: eligible)
+    let chosen = query.selectingPage(["/outside/selected"], included: true)
     query.updateSelection(chosen)
     precondition(chosen.count == 51 && query.pageSelectedCount == 50 && query.selectedCount == 50)
     query.setPage(3)
-    precondition(query.bulkNotice.isEmpty, "Moving to another page clears the previous selection notice")
     precondition(query.visible.count == 25 && query.firstRow == 101 && query.lastRow == 125 && query.pageSelectedCount == 0)
-    let all = query.selectingMatches(chosen, eligible: eligible)
+    let all = query.selectingMatches(chosen)
     precondition(all.count == 126 && all.contains("/outside/selected"))
+    precondition(query.selectingMatches(all, included: false) == ["/outside/selected"])
     let cleared = query.selectingPage(all, included: false)
     precondition(cleared.count == 101 && cleared.contains("/outside/selected"))
     query.setPageSize(100)
@@ -86,10 +83,91 @@ struct ModelTests {
     query.setPage(999)
     precondition(query.page == 2 && query.visible.count == 25)
     query.submit(files: files, allowed: Set(files.map(\.path)), revision: revision, text: "no-match", sort: .name)
-    precondition(query.selectingMatches(chosen, eligible: eligible) == chosen, "Updating results cannot change selection")
+    precondition(query.selectingMatches(chosen) == chosen, "Updating results cannot change selection")
     await query.completion!.value
     precondition(query.page == 1 && query.pageCount == 1 && query.firstRow == 0 && query.lastRow == 0 && query.matchingBytes == 0)
     print("PASS: pagination, page sizes, last/empty page, scoped bulk selection, outside-selection preservation and update guard")
+}
+
+@MainActor private func runReviewSessionTests() async {
+    let model = ScanModel()
+    model.excludedAreas = []
+    let home = URL(fileURLWithPath: "/UI-Preview")
+    let root = home.path + "/Library/Caches"
+    let files = (0..<102).map { i -> FileSnapshot in
+        let folder = i % 2 == 0 ? "a/emoticon_desc" : "b/emoticon_desc"
+        let name = i < 100 ? "file-\(i)" : "image-\(i).jpg"
+        return FileSnapshot(path: root + "/" + folder + "/" + name, root: root,
+            device: 1, inode: UInt64(i + 1), size: Int64(102 - i),
+            modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+    }
+    let row = AreaResult(id: "Library/Caches", path: root, candidates: files)
+    model.candidateIndex = CandidateIndex.build(results: [row], home: home, catalog: [:])
+    let list = FileQueryModel(debounce: {})
+    let revision = model.policyRevision
+    list.submit(files: files, allowed: model.activePaths, revision: revision, text: "", sort: .size)
+    await list.completion?.value
+    precondition(list.isCurrent("", sort: .size, policy: revision))
+    precondition(!list.isCurrent("changed", sort: .size, policy: revision))
+    precondition(list.directories.count == 2 && list.directories[0].files.count == 25)
+    precondition(list.visible.allSatisfy { model.candidateIndex.riskFor($0) == .unknown })
+    let page = list.selectingPage([], included: true)
+    list.updateSelection(page)
+    precondition(page.count == 50 && list.pageSelectedCount == 50)
+    let cleared = list.selectingPage(page, included: false)
+    precondition(cleared.isEmpty && list.undo(cleared) == page)
+    let folder = list.directories[0]
+    let partial = list.selecting(folder.files, in: [], included: true)
+    let full = list.selectingMatches(partial, directory: folder.id)
+    precondition(partial.count == 25 && full.count == 51 && full.contains(files[100].path))
+    precondition(list.undo(full) == partial)
+    let single = list.toggle(files[9], in: [], included: true, extend: false, ordered: list.visible)
+    let range = list.toggle(files[3], in: single, included: true, extend: true, ordered: list.visible)
+    precondition(range == Set(files[3...9].map(\.path)))
+    list.setPage(2)
+    let next = list.toggle(files[55], in: range, included: true, extend: true, ordered: list.visible)
+    precondition(next.count == 8 && list.canUndo(next))
+    list.submit(files: files, allowed: model.activePaths, revision: UUID(), text: "b/emoticon", sort: .name)
+    await list.completion?.value
+    precondition(!list.canUndo(next) && list.directories.count == 1 && list.rows.count == 51)
+    precondition(list.selectingMatches([], directory: folder.id).isEmpty)
+    model.selectedPaths = model.activePaths
+    let review = ReviewSession(model.freeze())
+    review.inspect(model)
+    await review.task?.value
+    precondition(review.scope?.review.files.count == 100 && review.notes.count == 1 && review.checked == nil)
+    let groups = review.plan!.summary.groups.filter { $0.id.risk == .personal }
+    precondition(groups.count == 2)
+    let key = groups[0].id
+    review.setGrant(key, included: true, model: model)
+    precondition(review.notes.isEmpty && review.busy && review.checked == nil)
+    await review.task?.value
+    precondition(review.scope?.review.files.count == 101 && review.scope!.review.files.contains(groups[0].files[0]))
+    precondition(!review.scope!.review.files.contains(groups[1].files[0]))
+    review.setGrant(key, included: false, model: model)
+    review.setGrant(key, included: true, model: model)
+    review.setGrant(key, included: false, model: model)
+    await review.task?.value
+    precondition(review.scope?.review.files.count == 100 && review.grants.isEmpty)
+    review.simulateBlock = true
+    review.inspect(model)
+    await review.task?.value
+    precondition(review.issue.contains("阻断") && review.notes.isEmpty && review.checked == nil)
+    review.simulateBlock = false
+    review.inspect(model)
+    review.cancel()
+    await review.task?.value
+    precondition(!review.busy && review.notes.isEmpty && review.issue.contains("取消"))
+    review.inspect(model)
+    model.selectedPaths = [files.last!.path]
+    await review.task?.value
+    precondition(review.notes.isEmpty && !model.currentReview(review.source))
+    let onlyPersonal = ReviewSession(model.freeze())
+    onlyPersonal.inspect(model)
+    await onlyPersonal.task?.value
+    precondition(onlyPersonal.scope?.review.files.isEmpty == true && onlyPersonal.notes.isEmpty && onlyPersonal.checked == nil)
+    precondition(AppAppearance.system.style == nil && AppAppearance.light.style != AppAppearance.dark.style)
+    print("PASS: 50 unknown files, directory scope, Shift range, undo, policy change, individual group opt-in, auto preflight cancellation, blocking and stale callbacks")
 }
 
 @MainActor private func runLifetimeTests() async {
@@ -103,10 +181,14 @@ struct ModelTests {
     let registry = BatchWindowRegistry.shared
     registry.register(first); registry.register(second)
     precondition(registry.active.count == 2, "Quit includes every active window")
-    registry.beginTermination()
     let blocked = ScanModel()
-    blocked.clean(blocked.freeze())
-    precondition(!blocked.batchActive && blocked.planStatus.contains("退出"), "Quit waiting forbids new batches in other windows")
+    let file = FileSnapshot(path: "/fixture/file", root: "/fixture", device: 1, inode: 1, size: 1,
+                            modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
+    let review = FrozenReview(files: [file], revision: blocked.policyRevision, selection: blocked.selectionRevision,
+                              ignores: blocked.ignorePolicy, excluded: blocked.excludedAreas)
+    precondition(blocked.currentReview(review))
+    registry.beginTermination()
+    precondition(!blocked.currentReview(review), "Quit waiting forbids new batches in other windows")
     var completed = false
     let completion = Task { @MainActor in
         await registry.stopAndWait([first, second], onStopped: { Task { await stopped.wait() } })

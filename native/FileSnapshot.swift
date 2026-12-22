@@ -14,6 +14,10 @@ enum PlanError: Error, Equatable, LocalizedError {
 }
 
 struct FileSnapshot: Codable, Sendable, Equatable {
+    var parentPath: String {
+        guard let slash = path.lastIndex(of: "/") else { return root }
+        return String(path[..<slash])
+    }
     let path: String
     let root: String
     let device: Int32

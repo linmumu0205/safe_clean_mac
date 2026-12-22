@@ -86,7 +86,7 @@ struct CandidateExplanationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let risk = model.candidateIndex.riskFor(file)
-            Label(risk.rawValue + " · 风险规则 v\(ReviewRisk.version)", systemImage: risk.manual ? "exclamationmark.triangle" : "info.circle").font(.headline)
+            Label(risk.rawValue + " · 风险规则 v\(ReviewRisk.version)", systemImage: risk.needsAttention ? "exclamationmark.triangle" : "info.circle").font(.headline)
             Text(risk.hint + " 未读取内容，名称和目录不能证明可删除。")
             if let context = model.candidateIndex.contexts[file.path] {
                 Text(context.owner?.name ?? "归属未确认").font(.title3)

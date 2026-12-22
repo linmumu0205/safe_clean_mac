@@ -5,6 +5,19 @@ mkdir -p "$ROOT/dist"
 bash "$ROOT/scripts/build-legacy-fixture.sh"
 bash "$ROOT/scripts/build-v030-fixture.sh"
 bash "$ROOT/scripts/build-v041-fixture.sh" --core
+BASE="$ROOT/dist/core-v050"
+mkdir -p "$BASE"
+for name in CleanupBatch ReviewSafety FileQuery ScanCore FileSnapshot PlanStore CleaningExecutor OperationDatabase OperationLease ScanPreferences CandidateRules IgnorePolicy UpgradeSupport; do
+  git -C "$ROOT" show "8e95335ae38549ca5fb7cbe5c564e6efd3a5fd5e:native/$name.swift" > "$BASE/$name.swift"
+done
+for name in NativeFileReference.h NativeFileReference.m; do
+  git -C "$ROOT" show "8e95335ae38549ca5fb7cbe5c564e6efd3a5fd5e:native/$name" > "$BASE/$name"
+done
+xcrun clang -fobjc-arc -c "$BASE/NativeFileReference.m" -o "$BASE/NativeFileReference.o"
+xcrun swiftc -parse-as-library -D FIXTURE_V050 -module-cache-path "$ROOT/dist/module-cache" \
+  -import-objc-header "$BASE/NativeFileReference.h" "$BASE/NativeFileReference.o" \
+  "$BASE/"*.swift "$ROOT/native/Tests/LegacyFixtureWriter.swift" -o "$ROOT/dist/V050FixtureWriter"
+export SAFE_CLEAN_V050_WRITER="$ROOT/dist/V050FixtureWriter"
 export SAFE_CLEAN_V041_WRITER="$ROOT/dist/V041FixtureWriter"
 export SAFE_CLEAN_V030_WRITER="$ROOT/dist/V030FixtureWriter"
 export SAFE_CLEAN_LEGACY_WRITER="$ROOT/dist/LegacyFixtureWriter"

@@ -1,6 +1,73 @@
 import SwiftUI
 import AppKit
 
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .system: return "display"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+    var style: NSAppearance.Name? {
+        switch self {
+        case .system: return nil
+        case .light: return .aqua
+        case .dark: return .darkAqua
+        }
+    }
+}
+
+struct AppearancePicker: View {
+    @AppStorage("ui.appearance") private var appearance = AppAppearance.system
+    var body: some View {
+        Picker("外观", selection: $appearance) {
+            ForEach(AppAppearance.allCases, id: \.self) { item in
+                Label(item.title, systemImage: item.symbol).tag(item)
+            }
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 215)
+            .help("所有窗口的外观：跟随系统、浅色或深色")
+            .onAppear { apply(appearance) }
+            .onChange(of: appearance) { apply($0) }
+    }
+    private func apply(_ value: AppAppearance) {
+        if NSApp.appearance?.name != value.style {
+            NSApp.appearance = value.style.flatMap { NSAppearance(named: $0) }
+        }
+    }
+}
+
+struct ReviewSettingsView: View {
+    @AppStorage("review.grouped") private var grouped = true
+    @AppStorage("review.sort") private var sort = "size"
+    @AppStorage("review.pageSize") private var pageSize = 50
+    var body: some View {
+        Form {
+            Section("显示") {
+                LabeledContent("外观") { AppearancePicker() }
+                Toggle("按本页目录分组", isOn: $grouped)
+                Picker("文件排序", selection: $sort) {
+                    Text("大小优先").tag("size")
+                    Text("名称顺序").tag("name")
+                }
+                Picker("每页文件", selection: $pageSize) {
+                    ForEach([50, 100, 200], id: \.self) { Text("\($0) 项").tag($0) }
+                }
+            }
+            Text("只记住显示偏好。文件选择和个人内容授权不会保存为默认设置。")
+                .font(.callout).foregroundStyle(.secondary)
+        }.formStyle(.grouped).frame(width: 430, height: 315).tint(DesktopStyle.accent)
+    }
+}
+
 enum ScanCategory: String, CaseIterable, Identifiable {
     case all = "全部"
     case cache = "缓存"

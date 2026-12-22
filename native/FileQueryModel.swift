@@ -1,6 +1,12 @@
 import Foundation
 import Combine
 
+struct PageDirectory: Identifiable {
+    let id: String
+    var files: [FileSnapshot] = []
+    var bytes: Int64 = 0
+}
+
 @MainActor
 final class FileQueryModel: ObservableObject {
     @Published private(set) var rows: [FileSnapshot] = []
@@ -18,7 +24,12 @@ final class FileQueryModel: ObservableObject {
     var firstRow: Int { rows.isEmpty ? 0 : (page - 1) * pageSize + 1 }
     var lastRow: Int { min(page * pageSize, rows.count) }
     private var matchingPaths: Set<String> = []
-    @Published private(set) var bulkNotice = ""
+    private(set) var directories: [PageDirectory] = []
+    private(set) var directoryPaths: [String: [String]] = [:]
+    private var anchor: String?
+    private var previous: (before: Set<String>, after: Set<String>)?
+    private var currentText = ""
+    private var currentSort = FileQuerySort.size
     private var index: FileQueryIndex?
     private var revision: UUID?
     private var generation = UUID()
@@ -39,7 +50,8 @@ final class FileQueryModel: ObservableObject {
         self.generation = generation
         let cancellation = ScanCancellation()
         token = cancellation
-        bulkNotice = ""
+        if self.revision != revision { previous = nil }
+        anchor = nil
         loading = true
         error = ""
         let rebuild = self.revision != revision
@@ -67,12 +79,15 @@ final class FileQueryModel: ObservableObject {
                 let statistics = try await Task.detached {
                     var bytes: Int64 = 0
                     var paths: Set<String> = []
+                    var directories: [String: [String]] = [:]
+                    paths.reserveCapacity(result.count)
                     for file in result {
                         if cancellation.isCancelled { throw CancellationError() }
                         bytes += file.size
                         paths.insert(file.path)
+                        directories[file.parentPath, default: []].append(file.path)
                     }
-                    return (bytes, paths)
+                    return (bytes, paths, directories)
                 }.value
                 guard self.generation == generation, !Task.isCancelled else { return }
                 self.index = worker
@@ -80,6 +95,9 @@ final class FileQueryModel: ObservableObject {
                 if rebuild { self.totalBytes = bytes }
                 self.rows = result
                 self.matchingPaths = statistics.1
+                self.directoryPaths = statistics.2
+                self.currentText = text
+                self.currentSort = sort
                 self.matchingBytes = statistics.0
                 self.page = 1
                 self.refreshPage()
@@ -94,37 +112,86 @@ final class FileQueryModel: ObservableObject {
 
     func setPage(_ value: Int) {
         guard !loading, error.isEmpty else { return }
-        bulkNotice = ""
         page = min(max(1, value), pageCount)
         refreshPage()
     }
     func setPageSize(_ value: Int) {
         guard [50, 100, 200].contains(value), !loading, error.isEmpty else { return }
-        bulkNotice = ""
         pageSize = value
         page = 1
         refreshPage()
     }
     private func refreshPage() {
         visible = Array(rows.dropFirst((page - 1) * pageSize).prefix(pageSize))
+        anchor = nil
+        directories = []
+        var positions: [String: Int] = [:]
+        for file in visible {
+            let key = file.parentPath
+            let position = positions[key] ?? directories.count
+            if position == directories.count {
+                directories.append(PageDirectory(id: key))
+                positions[key] = position
+            }
+            directories[position].files.append(file)
+            directories[position].bytes += file.size
+        }
         updateSelection(selection)
     }
-    private func adding(_ scope: Set<String>, to paths: Set<String>, eligible: Set<String>) -> Set<String> {
-        let added = scope.subtracting(paths)
-        let included = added.intersection(eligible)
-        bulkNotice = "新增 \(included.count) 项，跳过 \(added.count - included.count) 项需逐项核对"
-        return paths.union(included)
+    func isCurrent(_ query: String, sort: FileQuerySort, policy: UUID) -> Bool {
+        !loading && error.isEmpty && revision == policy && currentText == query && currentSort == sort
     }
-    func selectingPage(_ paths: Set<String>, included: Bool, eligible: Set<String> = []) -> Set<String> {
-        guard !loading, error.isEmpty else { return paths }
-        let pagePaths = Set(visible.map(\.path))
-        bulkNotice = ""
-        return included ? adding(pagePaths, to: paths, eligible: eligible) : paths.subtracting(pagePaths)
+
+    func canUndo(_ paths: Set<String>) -> Bool {
+        !loading && error.isEmpty && previous?.after == paths
     }
-    func selectingMatches(_ paths: Set<String>, eligible: Set<String>, included: Bool = true) -> Set<String> {
+
+    func undo(_ paths: Set<String>) -> Set<String> {
+        guard canUndo(paths), let last = previous else { return paths }
+        previous = nil
+        anchor = nil
+        return last.before
+    }
+
+    func clearAnchor() { anchor = nil }
+
+    private func edit(_ paths: Set<String>, _ next: Set<String>) -> Set<String> {
+        guard !loading, error.isEmpty, paths != next else { return paths }
+        previous = (paths, next)
+        return next
+    }
+
+    func clear(_ paths: Set<String>) -> Set<String> {
+        anchor = nil
+        return edit(paths, [])
+    }
+
+    func selectingPage(_ paths: Set<String>, included: Bool) -> Set<String> {
+        selecting(visible, in: paths, included: included)
+    }
+
+    func selectingMatches(_ paths: Set<String>, included: Bool = true, directory: String? = nil) -> Set<String> {
         guard !loading, error.isEmpty else { return paths }
-        bulkNotice = ""
-        return included ? adding(matchingPaths, to: paths, eligible: eligible) : paths.subtracting(matchingPaths)
+        anchor = nil
+        let scope = directory.map { Set(directoryPaths[$0] ?? []) } ?? matchingPaths
+        return edit(paths, included ? paths.union(scope) : paths.subtracting(scope))
+    }
+
+    func selecting(_ files: [FileSnapshot], in paths: Set<String>, included: Bool) -> Set<String> {
+        guard !loading, error.isEmpty else { return paths }
+        anchor = nil
+        let scope = Set(files.map(\.path)).intersection(visible.map(\.path))
+        return edit(paths, included ? paths.union(scope) : paths.subtracting(scope))
+    }
+
+    func toggle(_ file: FileSnapshot, in paths: Set<String>, included: Bool, extend: Bool,
+                ordered: [FileSnapshot]) -> Set<String> {
+        guard !loading, error.isEmpty, let end = ordered.firstIndex(of: file) else { return paths }
+        let first = extend ? anchor.flatMap { path in ordered.firstIndex { $0.path == path } } ?? end : end
+        let range = Array(ordered[min(first, end)...max(first, end)])
+        let next = selecting(range, in: paths, included: included)
+        anchor = ordered[first].path
+        return next
     }
     func updateSelection(_ paths: Set<String>) {
         selection = paths

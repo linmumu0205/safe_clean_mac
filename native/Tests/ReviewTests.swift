@@ -90,24 +90,44 @@ func runReviewTests(home: URL) throws {
     }
     let owner = AppIdentity(id: "com.example.app", name: "Fixture", appPath: nil)
     let index = CandidateIndex.build(results: rows, home: root, catalog: [owner.id: owner])
-    let summary = try ReviewSummary.build(rows.flatMap(\.candidates), index: index, stop: ScanCancellation())
-    try expect(summary.manual == 2 && index.bulkPaths.count == 2 &&
-               summary.groups.values.reduce(0) { $0 + $1.bytes } == 48, "mutually exclusive counts and bytes")
-    try expect(summary.runningWarning([owner.id]).contains(owner.id) && summary.runningWarning([]).contains("不代表"),
+    let all = FrozenReview(files: rows.flatMap(\.candidates), revision: UUID(), selection: UUID(),
+                           ignores: IgnorePolicy(), excluded: [])
+    let selection = try ReviewPlan(all, index: index, stop: ScanCancellation())
+    let summary = selection.summary
+    try expect(summary.personalCount == 1 && summary.unknownCount == 1 &&
+               summary.groups.reduce(0) { $0 + $1.bytes } == 48, "mutually exclusive counts and bytes")
+    let scoped = try selection.scope(including: [], stop: ScanCancellation())
+    try expect(scoped.review.files.count == 3 && scoped.bytes == 36 && scoped.source.files == all.files &&
+               !scoped.review.files.contains(rows[2].candidates[0]), "unknown included, personal withheld in same directory")
+    let grant = summary.groups.first { $0.id.risk == .personal }!.id
+    let expanded = try selection.scope(including: [grant], stop: ScanCancellation())
+    try expect(expanded.review.files.count == 4 && expanded.bytes == 48, "explicit opt-in")
+    try expect(rejected { _ = try selection.scope(including: [.init(owner: nil, directory: "/other", risk: .personal)], stop: ScanCancellation()) },
+               "no unrelated grants")
+    try expect(rejected { _ = try selection.scope(including: [], stop: cancelled) }, "cancel scope")
+    try expect(scoped.runningWarning([owner.id]).contains(owner.id) && scoped.runningWarning([]).contains("不代表"),
                "running and unmatched applications")
     print("PASS: per-file risk, compound names, scope/rule invalidation, first use, conflict, read-only log, cancellation, missing DB")
     let integrated = home.appendingPathComponent("integrated")
     let (store, engine, selected) = try batchFixtures(integrated)
     _ = try UpgradeCoordinator(base: integrated, preferences: ScanPreferences(defaults: defaults)).prepare()
-    let snapshot = FrozenReview(files: Array(selected.prefix(2)), revision: UUID(), selection: UUID(),
-                                ignores: IgnorePolicy(), excluded: [])
+    let protected = integrated.appendingPathComponent("Library/Caches/keep.jpg")
+    try Data("protected".utf8).write(to: protected)
+    let personal = try FileSnapshot.capture(url: protected, root: protected.deletingLastPathComponent())
+    let userSelection = FrozenReview(files: Array(selected.prefix(2)) + [personal], revision: UUID(),
+                                     selection: UUID(), ignores: IgnorePolicy(), excluded: [])
+    let current = CandidateIndex.build(results: [AreaResult(id: "cache", path: personal.root, candidates: userSelection.files)],
+                                       home: integrated, catalog: [:])
+    let plan = try ReviewPlan(userSelection, index: current, stop: ScanCancellation())
+    let scope = try plan.scope(including: [], stop: ScanCancellation())
     let live = CandidatePolicy(ignores: IgnorePolicy(), excludedAreas: [], home: integrated, catalog: [:])
     let check = Preflight(operations: engine.store, batches: store)
     let roots = Set(selected.map(\.root))
     let unrelated = FileOperation(id: UUID(), createdAt: Date(), source: selected[2], state: .prepared)
     try engine.store.write(unrelated)
-    let warnings = try check.inspect(snapshot, policy: live, roots: roots, stop: ScanCancellation()) { _ in }
-    try expect(warnings.contains { $0.contains("其他未决") }, "unrelated unresolved intent warns instead of blocking")
+    let checked = try CheckedReview(scope, gate: check, policy: live, roots: roots, running: [], stop: ScanCancellation()) { _ in }
+    let snapshot = checked.scope.review
+    try expect(checked.notes.contains { $0.contains("其他未决") }, "unrelated unresolved intent warns instead of blocking")
     let batchesRunner = BatchRunner(store: store, executor: engine)
     let clean = try batchesRunner.run(snapshot.files, stop: ScanCancellation(), validate: {
         try check.validate(snapshot, policy: live, roots: roots, stop: ScanCancellation())
@@ -121,6 +141,7 @@ func runReviewTests(home: URL) throws {
         try expect(data == Data("exact fixture \(i)".utf8), "byte-exact integrated restoration")
     }
     try selected[2].revalidate()
+    try personal.revalidate()
     let allBatches = try store.dataFilesForUpgrade()
     try expect(allBatches.count == 8, "both formats validated for the next upgrade")
     print("PASS: isolated preflight through batch cleanup, unchanged unrelated file, exact batch restoration")

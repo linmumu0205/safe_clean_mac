@@ -73,8 +73,8 @@ enum CandidateRules {
 
 enum ReviewRisk: String, CaseIterable, Sendable {
     case derived = "构建派生数据", log = "日志与排障", unknown = "用途待核对", personal = "需额外关注"
-    static let version = 1
-    var manual: Bool { self == .unknown || self == .personal }
+    static let version = 2
+    var needsAttention: Bool { self == .unknown || self == .personal }
     var hint: String {
         switch self {
         case .derived: return "命中开发工具目录，可能需要重新构建。"
@@ -106,7 +106,6 @@ enum ReviewRisk: String, CaseIterable, Sendable {
 }
 
 struct CandidateIndex: Sendable {
-    var bulkPaths: Set<String> = []
     func riskFor(_ file: FileSnapshot) -> ReviewRisk { contexts[file.path]?.risk ?? .unknown }
     let contexts: [String: CandidateContext]
     let groups: [AreaResult]
@@ -116,7 +115,6 @@ struct CandidateIndex: Sendable {
 
     static func build(results: [AreaResult], home: URL, catalog: [String: AppIdentity]) -> CandidateIndex {
         let capacity = results.reduce(0) { $0 + $1.candidates.count }
-        var bulk = Set<String>()
         var contexts: [String: CandidateContext] = [:]
         var snapshots: [String: FileSnapshot] = [:]
         var groups: [String: AreaResult] = [:]
@@ -138,7 +136,6 @@ struct CandidateIndex: Sendable {
                 }
                 let risk = ReviewRisk.classify(relative: relative, rule: context.explanation.ruleID)
                 context.risk = risk
-                if !risk.manual { bulk.insert(file.path) }
                 contexts[file.path] = context
                 snapshots[file.path] = file
                 let id = context.owner.map { "application:" + $0.id } ?? "application:unknown"
@@ -180,7 +177,7 @@ struct CandidateIndex: Sendable {
             }
             categories[category] = rows
         }
-        return CandidateIndex(bulkPaths: bulk, contexts: contexts, groups: sorted, categoryGroups: categories,
+        return CandidateIndex(contexts: contexts, groups: sorted, categoryGroups: categories,
                               filesByPath: snapshots, paths: Set(snapshots.keys))
     }
 }

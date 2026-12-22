@@ -27,31 +27,115 @@ enum ReviewError: LocalizedError {
     }
 }
 
+struct ReviewGroup: Identifiable, Sendable {
+    struct ID: Hashable, Sendable {
+        let owner: String?
+        let directory: String
+        let risk: ReviewRisk
+    }
+    let id: ID
+    let name: String
+    var files: [FileSnapshot] = []
+    var bytes: Int64 = 0
+}
+
 struct ReviewSummary: Sendable {
-    struct Total: Sendable { var count = 0; var bytes: Int64 = 0 }
-    var groups: [String: Total] = [:]
-    var owners: Set<String> = []
-    var manual = 0
+    private(set) var groups: [ReviewGroup] = []
+    private(set) var personalCount = 0
+    private(set) var unknownCount = 0
 
     static func build(_ files: [FileSnapshot], index: CandidateIndex, stop: ScanCancellation) throws -> Self {
         var summary = Self()
-        for file in files {
+        var positions: [ReviewGroup.ID: Int] = [:]
+        // Sort once, off the main actor, rather than on every checkbox change.
+        let ordered = try files.sorted { lhs, rhs in
             if stop.isCancelled { throw CancellationError() }
-            let owner = index.contexts[file.path]?.owner
-            if let owner { summary.owners.insert(owner.id) }
-            let risk = index.riskFor(file)
-            let key = (owner?.name ?? "归属未确认") + " · " + risk.rawValue
-            summary.groups[key, default: Total()].count += 1
-            summary.groups[key]!.bytes += file.size
-            if risk.manual { summary.manual += 1 }
+            return lhs.path < rhs.path
+        }
+        for file in ordered {
+            if stop.isCancelled { throw CancellationError() }
+            guard let context = index.contexts[file.path], index.filesByPath[file.path] == file else {
+                throw ReviewError.stale
+            }
+            let key = ReviewGroup.ID(owner: context.owner?.id, directory: file.parentPath, risk: context.risk)
+            let position = positions[key] ?? summary.groups.count
+            if position == summary.groups.count {
+                positions[key] = position
+                summary.groups.append(ReviewGroup(id: key, name: context.owner?.name ?? "归属未确认"))
+            }
+            summary.groups[position].files.append(file)
+            summary.groups[position].bytes += file.size
+            if key.risk == .personal { summary.personalCount += 1 }
+            if key.risk == .unknown { summary.unknownCount += 1 }
+        }
+        summary.groups.sort {
+            if ($0.id.risk == .personal) != ($1.id.risk == .personal) { return $0.id.risk == .personal }
+            return $0.bytes > $1.bytes
         }
         return summary
+    }
+}
+
+// The source retains the complete explicit selection. Only the checked subset
+// can reach BatchRunner; exclusions never modify the user's selection.
+struct ReviewPlan: Sendable {
+    let source: FrozenReview
+    let summary: ReviewSummary
+
+    init(_ source: FrozenReview, index: CandidateIndex, stop: ScanCancellation) throws {
+        self.source = source
+        summary = try ReviewSummary.build(source.files, index: index, stop: stop)
+    }
+
+    func scope(including grants: Set<ReviewGroup.ID>, stop: ScanCancellation) throws -> ReviewScope {
+        var files: [FileSnapshot] = []
+        var owners: Set<String> = []
+        var bytes: Int64 = 0
+        var remaining = grants
+        for group in summary.groups {
+            if stop.isCancelled { throw CancellationError() }
+            if group.id.risk == .personal && remaining.remove(group.id) == nil { continue }
+            if let owner = group.id.owner { owners.insert(owner) }
+            files.append(contentsOf: group.files)
+            bytes += group.bytes
+        }
+        guard remaining.isEmpty else { throw ReviewError.stale }
+        let review = FrozenReview(files: files, revision: source.revision, selection: source.selection,
+                                  ignores: source.ignores, excluded: source.excluded, rules: source.rules)
+        return ReviewScope(source: source, review: review, bytes: bytes, owners: owners)
+    }
+}
+
+struct ReviewScope: Sendable {
+    let source: FrozenReview
+    let review: FrozenReview
+    let bytes: Int64
+    let owners: Set<String>
+
+    fileprivate init(source: FrozenReview, review: FrozenReview, bytes: Int64, owners: Set<String>) {
+        self.source = source
+        self.review = review
+        self.bytes = bytes
+        self.owners = owners
     }
 
     func runningWarning(_ running: Set<String>) -> String {
         let matched = owners.intersection(running).sorted()
         return matched.isEmpty ? "未匹配到运行中的应用，不代表文件未被使用。" :
             "警告：请自行退出相关应用后重新检查：" + matched.joined(separator: "、")
+    }
+}
+
+struct CheckedReview: Sendable {
+    let scope: ReviewScope
+    let notes: [String]
+
+    init(_ scope: ReviewScope, gate: Preflight, policy: CandidatePolicy, roots: Set<String>,
+         running: Set<String>, stop: ScanCancellation, stage: (String) -> Void) throws {
+        let report = try gate.inspect(scope.review, policy: policy, roots: roots, stop: stop, stage: stage)
+        if stop.isCancelled { throw CancellationError() }
+        self.scope = scope
+        notes = report + [scope.runningWarning(running)]
     }
 }
 

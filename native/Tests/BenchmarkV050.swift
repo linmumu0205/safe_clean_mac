@@ -67,7 +67,7 @@ struct ReviewBenchmark {
         #if CURRENT
         let summaryStart = Date()
         let summary = try ReviewSummary.build(files, index: index, stop: ScanCancellation())
-        precondition(summary.manual == count / 10)
+        precondition(summary.personalCount == count / 10)
         let summaryTime = Date().timeIntervalSince(summaryStart)
         #else
         let summaryTime: Double = 0

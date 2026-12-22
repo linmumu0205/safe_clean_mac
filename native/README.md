@@ -1,11 +1,21 @@
 # macOS desktop preview
 
-Current source and repository testing package: **0.5.0, build 7**. Code and the
-validated DMG are distributed through the repository after separate user approval.
+Current source and package: **0.6.0 Preview 1, build 8**.
+[GitHub pre-release](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.6.0-preview.1) and
+[repository copy](../packages/v0.6.0/) include the Apple Silicon DMG and SHA-256 file.
 GitHub pre-releases `v0.4.0-preview.1` and `v0.4.1-preview.1` now provide the
 original verified DMGs and checksums. This remains an unsigned-by-Developer-ID preview.
 
-0.5.0 adds per-file risk rules, manual review for unknown and sensitive-looking files,
+0.6.0 separates selection from execution. Page and match selection include all
+current candidates; Shift extends over displayed rows only. ReviewPlan freezes
+the full selection, groups by owner, absolute parent and risk, and omits personal
+groups unless explicitly included for this review. Unknown items are included.
+ReviewSession restarts preflight on opt-in changes, discards late results and
+only submits a CheckedReview. The execution lease revalidates the same subset.
+Settings persist appearance, grouping, sorting and page size, never consent.
+See [local checks](../VALIDATION_V0.6.0.md).
+
+0.5.0 introduced per-file risk rules, manual review for unknown and sensitive-looking files,
 cancellable preflight and checked batch restore. ReviewSafety.swift separates policy,
 evidence and restoration eligibility from the views. History refresh is read-only.
 The app requests accessibility announcements for state changes; spoken output
@@ -16,14 +26,14 @@ and bottom-aligned statistics. This is not database pagination. Historical 0.4.1
 and regression evidence: `../VALIDATION_V0.4.1.md`; historical 0.4 measurements
 below remain historical, not new performance claims.
 
-## 0.4 architecture
+## Desktop architecture
 
 | Module | Responsibility |
 | --- | --- |
 | `ScanCore.swift`, `CoverageViews.swift` | Explicit discovery/scan coverage, bounded error detail, no extrapolation |
 | `FileQuery.swift` | Revision-owned sort indexes, cooperative cancellation inside sorting/filtering |
-| `FileQueryModel.swift` | Injected debounce, generation guards, cancellation propagation, cached visible rows |
-| `SelectedFilesView.swift` | Full global selection, frozen revision, safe Return default in final confirmation |
+| `FileQueryModel.swift`, `FileReviewView.swift` | Debounce, generation guards, directory summaries, page and match selection, single-step undo |
+| `SelectedFilesView.swift`, `ReviewSafety.swift` | Grouped global review, explicit per-group opt-in, automatic preflight and safe Return default |
 | `CleanupBatch.swift` | Immutable selection, per-item durable outcomes, counters, stop boundaries, interrupted record reconciliation |
 | `BatchViews.swift` | Actual event progress, disjoint counters, item results and associated operation IDs |
 | `BatchLifetime.swift` | All-window termination registry, stop-then-close/quit, wait for current file completion |
@@ -61,8 +71,8 @@ The benchmark pins the published 0.4.1 writer at `57a451e`, creates dedicated
 See `../VALIDATION_V0.5.0.md` for comparisons and limitations.
 
 The isolated UI preview includes actual review controls and cleanup and restore states;
-it never invokes real cleanup or production migration. Its display preferences use a separate bundle ID. Static
-layout preview comes first, but does not replace actual-control validation.
+it never invokes real cleanup or production migration. Its display preferences use a separate bundle ID.
+It opens the real application grouping controls with synthetic candidates.
 
 This native SwiftUI application is a desktop testing milestone.
 It scans, reviews selected files, moves confirmed selections to Trash, and offers
@@ -85,9 +95,9 @@ bash scripts/build-macos.sh
 Outputs in `dist/`:
 
 - `Safe Clean Mac.app`
-- `SafeCleanMac-0.5.0-preview-arm64.dmg` (local build output)
+- `SafeCleanMac-0.6.0-preview-arm64.dmg` and its `.sha256` file (local build output)
 
-The verified repository copy and checksum live in `../packages/v0.5.0/`.
+The previous verified repository copy and checksum live in `../packages/v0.5.0/`.
 
 The DMG contains the app and a shortcut to Applications. The application
 requires macOS 13 or later and does not require Python or a local web server.
@@ -116,7 +126,7 @@ released. Users must quit old versions before upgrading; downgrade is unsupporte
 Backups contain metadata/records, not trashed file bytes, and are never restored
 over live history automatically. See [upgrade guide](../UPGRADE.md).
 
-Core tests compile writers against pinned commits `0c6f5a4`, `499cece` and `57a451e`,
+Core tests compile writers against pinned commits `0c6f5a4`, `499cece`, `57a451e` and `8e95335`,
 then validate old plans, mixed SQLite/JSON history, restoration, live WAL backup,
 three subprocess abrupt-exit stages, write/space failure injection, tampered
 backups and future-version refusal. Preferences are exported from the old writer
@@ -147,21 +157,21 @@ not been exercised with real credentials on this machine.
 Verify package layout and embedded app integrity without installing it:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.5.0-preview-arm64.dmg
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.6.0-preview-arm64.dmg
 ```
 
 The verifier mounts read-only and checks the app executable, plist, signature
 integrity, and Applications shortcut, then unmounts. It does not launch the app
 or establish Gatekeeper acceptance. `.github/workflows/macos.yml` runs core
 tests, preview packaging, and this verifier; it uploads a testing artifact, not
-a GitHub Release. Hosted CI has not run until these changes are pushed.
+a GitHub Release. Check the Actions runs for the exact branch and tag commit.
 
 An optional second argument copies the app to a separate installation directory,
 refuses to overwrite an existing app, and verifies the copied bundle against the
 mounted original:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.5.0-preview-arm64.dmg dist/install-test
+bash scripts/verify-dmg.sh dist/SafeCleanMac-0.6.0-preview-arm64.dmg dist/install-test
 ```
 
 On the development Mac, a copy from the DMG was verified and successfully opened

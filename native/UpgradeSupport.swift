@@ -17,8 +17,8 @@ enum UpgradeError: Error, LocalizedError {
 }
 
 enum AppDataVersion {
-    static let application = "0.5.0"
-    static let build = 7
+    static let application = "0.6.0"
+    static let build = 8
     static let reader = 3
     static let database = 1
 }
@@ -312,9 +312,12 @@ struct UpgradeCoordinator {
         let files = try validateData()
         let pendingURL = base.appendingPathComponent("UpgradePending.json")
         let hasPending = try PrivateDataFile.exists(pendingURL)
-        if let manifest, manifest.lastWriterBuild == AppDataVersion.build, !hasPending {
+        // From build 7 even a user with no operations has a versioned journal.
+        if let manifest, manifest.lastWriterBuild >= 7 {
             let databaseVersion = try DatabaseUpgrade.inspect(databaseURL)
             guard databaseVersion == manifest.databaseSchema else { throw UpgradeError.database }
+        }
+        if let manifest, manifest.lastWriterBuild == AppDataVersion.build, !hasPending {
             return UpgradeResult(backup: nil, resumed: false)
         }
         let id: UUID

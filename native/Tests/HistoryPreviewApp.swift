@@ -6,8 +6,7 @@ struct HistoryPreviewApp: App {
     @NSApplicationDelegateAdaptor(SafeCleanAppDelegate.self) private var delegate
     @StateObject private var model: ScanModel
     @State private var large = false
-    @State private var lightMode = false
-    @State private var screen = "design"
+    @State private var screen = "applications"
     init() {
         let model = ScanModel()
         let fixtures: [(String, OperationState, Int64, String?)] = [
@@ -48,7 +47,8 @@ struct HistoryPreviewApp: App {
             }
             if root == "Library/Caches" {
                 for i in 0..<5123 {
-                    let file = FileSnapshot(path: row.path + "/com.fixture.editor/Cache/pagination-resource-\(i).data", root: row.path,
+                    let directory = ["Cache", "Temp", "WebKit", "Emoticons"][i % 4]
+                    let file = FileSnapshot(path: row.path + "/com.fixture.editor/\(directory)/pagination-resource-\(i).data", root: row.path,
                         device: 0, inode: UInt64(i + 100), size: Int64(100_000 + i),
                         modifiedSeconds: 0, modifiedNanos: 0, changedSeconds: 0, changedNanos: 0)
                     row.candidates.append(file)
@@ -78,7 +78,6 @@ struct HistoryPreviewApp: App {
                     Label("只读界面验收", systemImage: "testtube.2")
                     Spacer()
                     Picker("页面", selection: $screen) {
-                        Text("0.5 审查").tag("design")
                         Text("批次").tag("batch")
                         Text("应用分组").tag("applications")
                         Text("配置错误").tag("error")
@@ -88,12 +87,10 @@ struct HistoryPreviewApp: App {
                         Text("部分完成").tag("partial")
                     }.pickerStyle(.segmented).frame(width: 580)
                     Toggle("大字", isOn: $large).toggleStyle(.switch).controlSize(.small)
-                    Toggle("浅色外观", isOn: $lightMode).toggleStyle(.switch).controlSize(.small)
+                    AppearancePicker()
                 }.padding(.horizontal, 24).padding(.vertical, 12)
                 Divider()
-                if screen == "design" {
-                    V050DesignPreview()
-                } else if screen == "batch" {
+                if screen == "batch" {
                     BatchFixturePreview()
                 } else if screen == "applications" || screen == "error" || screen == "upgrade" {
                     MainView(model: model)
@@ -109,12 +106,12 @@ struct HistoryPreviewApp: App {
                         ]))
                 }
             }.font(large ? .system(size: 17) : .body)
-                .preferredColorScheme(lightMode ? .light : .dark)
                 .onChange(of: screen) { value in
                     model.policyError = value == "error" ? IgnoreError.corrupt.localizedDescription : ""
                     model.upgradeError = value == "upgrade" ? UpgradeError.incompatible.localizedDescription : ""
                 }
         }
+        Settings { ReviewSettingsView() }
     }
 }
 #endif

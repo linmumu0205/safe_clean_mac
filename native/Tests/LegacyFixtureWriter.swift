@@ -45,13 +45,13 @@ struct LegacyFixtureWriter {
         try JSONEncoder().encode(preferences).write(to: home.appendingPathComponent("FixturePreferences.json"))
         let ids = ["plan": plan.id.uuidString, "operation": record.id.uuidString]
         try JSONEncoder().encode(ids).write(to: home.appendingPathComponent("FixtureIDs.json"))
-        #if FIXTURE_V041
+        #if FIXTURE_V041 || FIXTURE_V050
         let batchStore = BatchStore(directory: base.appendingPathComponent("Operations/Batches"))
         let executor = CleaningExecutor(store: OperationStore(directory: base.appendingPathComponent("Operations")),
             service: FixtureTrash(root: trash), allowedRoots: [cache], trashRoot: trash)
         _ = try BatchRunner(store: batchStore, executor: executor).run([fixture("batch.data")], stop: ScanCancellation()) { _ in }
         #endif
-        #if FIXTURE_V030 || FIXTURE_V041
+        #if FIXTURE_V030 || FIXTURE_V041 || FIXTURE_V050
         var ignores = IgnorePolicy()
         ignores.applicationIDs = ["com.fixture.protected"]
         try IgnoreStore(url: base.appendingPathComponent("IgnoreRules.json")).save(ignores)
