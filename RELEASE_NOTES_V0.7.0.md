@@ -1,4 +1,4 @@
-# Safe Clean Mac 0.7.0（build 9）
+# Safe Clean Mac 0.7.0 Preview 1（build 9）
 
 适用于 Apple Silicon、macOS 13 或以上。此测试包使用 ad hoc 签名，未经 Developer ID 签名及 Apple 公证，不是稳定正式版。
 
@@ -16,11 +16,11 @@
 
 **只想试用界面**：运行 `bash scripts/build-ui-preview.sh`，打开 `dist/Safe Clean UI Preview.app`。该版本仅使用合成数据，不接管真实记录。
 
-**升级前**：先备份重要文件，结束旧版任务，退出全部旧版实例，保留操作记录和废纸篓。DMG 中的完整应用首次启动即可接管现有数据。读取代次仍为 3，数据库版本仍为 1；接管后最低写入构建号为 9，不支持退回 0.6.0 写入。详见[升级指南](UPGRADE.md)。
+**升级前**：先备份重要文件，结束旧版任务，退出全部旧版实例，保留操作记录和废纸篓。DMG 中的完整应用首次启动即可接管现有数据。读取代次仍为 3，数据库版本仍为 1；接管后最低写入构建号为 9，不支持退回 0.6.0 写入。详见[升级指南](https://github.com/linmumu0205/safe_clean_mac/blob/v0.7.0-preview.1/UPGRADE.md)。
 
 ## 安装包
 
-[DMG](packages/v0.7.0/SafeCleanMac-0.7.0-preview-arm64.dmg)（3,024,851 字节） · [校验文件](packages/v0.7.0/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256)
+[DMG](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.7.0-preview.1/SafeCleanMac-0.7.0-preview-arm64.dmg)（3,024,851 字节） · [校验文件](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.7.0-preview.1/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256) · [仓库副本](https://github.com/linmumu0205/safe_clean_mac/tree/v0.7.0-preview.1/packages/v0.7.0)
 
 SHA-256：`896df15911d7af25bfd1d7cb228d892ca68a9f9bc735304ebe5fe45b579a1e24`
 
@@ -32,4 +32,4 @@ shasum -a 256 -c SafeCleanMac-0.7.0-preview-arm64.dmg.sha256
 
 显示 `OK` 后打开 DMG，将应用拖入“应用程序”，推出映像后再打开应用。若遇到系统拦截，请保留提示，不要关闭系统安全保护。
 
-[桌面使用说明](README_DESKTOP.md) · [本地验收及限制](VALIDATION_V0.7.0.md)
+[桌面使用说明](https://github.com/linmumu0205/safe_clean_mac/blob/v0.7.0-preview.1/README_DESKTOP.md) · [本地验收及限制](https://github.com/linmumu0205/safe_clean_mac/blob/v0.7.0-preview.1/VALIDATION_V0.7.0.md)

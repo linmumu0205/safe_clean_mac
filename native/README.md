@@ -1,6 +1,6 @@
 # macOS desktop preview
 
-Current build: **0.7.0, build 9**, Apple Silicon, macOS 13+.
+Current build: [0.7.0 Preview 1, build 9](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.7.0-preview.1), Apple Silicon, macOS 13+.
 [Download instructions](../README.md#下载与安装) · [Repository DMG and SHA-256 file](../packages/v0.7.0/).
 See [validation](../VALIDATION_V0.7.0.md) and [upgrade limits](../UPGRADE.md).
 Starting the full app can adopt the existing store and set minimum writer build 9.

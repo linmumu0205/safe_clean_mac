@@ -1,6 +1,6 @@
 # 升级、数据兼容与降级限制
 
-适用于桌面测试版 **0.7.0（build 9）**，未使用 Developer ID 签名，未经 Apple 公证。
+适用于桌面预发布版 **0.7.0 Preview 1（build 9）**，标签 `v0.7.0-preview.1`。未使用 Developer ID 签名，未经 Apple 公证。
 **第一次启动完整版即可接管数据，不必先执行清理。** 接管后不支持退回 0.6.0 写入。
 若只想试用窗口和快捷键，请使用 `dist/Safe Clean UI Preview.app`，它使用合成数据，不接管旧记录。
 

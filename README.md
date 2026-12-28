@@ -6,7 +6,7 @@
 当前主要使用方式是原生 SwiftUI 桌面应用：扫描已知缓存与日志区域，查看明细，
 手动选择并通过预检、最终确认后移入系统废纸篓，可从“历史与恢复”核对和原位恢复。
 
-> **当前桌面测试版：0.7.0（build 9）** · [下载与安装](#下载与安装) · [变更说明](RELEASE_NOTES_V0.7.0.md)
+> **当前预发布版：0.7.0 Preview 1（build 9）** · [GitHub 预发布页](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.7.0-preview.1) · [下载与安装](#下载与安装) · [变更说明](RELEASE_NOTES_V0.7.0.md)
 >
 > 支持 Apple Silicon，要求 macOS 13 或以上。不需要 Python 或 Web 服务。
 > 安装包使用 ad hoc 签名，尚未获得 Developer ID 签名与 Apple 公证。
@@ -26,9 +26,9 @@
 
 ## 下载与安装
 
-### 0.7.0 测试包（Apple Silicon）
+### 0.7.0 Preview 1（Apple Silicon）
 
-[下载 DMG](https://github.com/linmumu0205/safe_clean_mac/raw/refs/heads/main/packages/v0.7.0/SafeCleanMac-0.7.0-preview-arm64.dmg) · [下载 SHA-256 校验文件](https://github.com/linmumu0205/safe_clean_mac/raw/refs/heads/main/packages/v0.7.0/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256) · [仓库副本](packages/v0.7.0/) · [验收记录](VALIDATION_V0.7.0.md)
+[下载 DMG](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.7.0-preview.1/SafeCleanMac-0.7.0-preview-arm64.dmg) · [下载 SHA-256 校验文件](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.7.0-preview.1/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256) · [仓库副本](packages/v0.7.0/) · [验收记录](VALIDATION_V0.7.0.md)
 
 将两个文件下载到同一目录，在该目录执行以下命令，显示 `OK` 后再打开 DMG：
 
@@ -223,7 +223,7 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 要求 Apple Silicon Mac、macOS 13+ 和可用的 Apple Command Line Tools（`xcrun`）。
 当前测试 DMG 仅面向 Apple Silicon，Intel 尚未经过真实机器运行验收。
 
-在包含 0.7.0 改动的工作区运行。升级测试会读取 0.6.0 等历史提交，需要完整 Git 历史，
+要构建此预发布版，请使用标签 `v0.7.0-preview.1`。升级测试会读取 0.6.0 等历史提交，需要完整 Git 历史，
 不要使用浅克隆或源码压缩包。
 
 ```bash

@@ -6,13 +6,13 @@
 
 ## 安装和打开
 
-本文对应 [0.7.0 桌面测试版（build 9）](RELEASE_NOTES_V0.7.0.md)。
+本文对应 [0.7.0 Preview 1（build 9）](RELEASE_NOTES_V0.7.0.md)。
 升级前先结束未完成操作，备份重要文件，退出全部旧版实例，保留废纸篓及
 操作记录。新版启动时先检查数据版本，必要时备份后接管；未通过检查不能清理。
 出现错误可在解决空间或权限问题后点击“重试数据兼容检查”，不要删除标记绕过。
 详见 [升级指南](UPGRADE.md)。已发布旧版不能被新协议自动约束，不支持降级继续清理。
 
-1. 按[下载说明](README.md#下载与安装)获取 DMG 和同名校验文件，或使用 [packages/v0.7.0](packages/v0.7.0/) 中的副本。
+1. 从 [GitHub 预发布页](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.7.0-preview.1) 下载 DMG 和同名校验文件，或使用 [packages/v0.7.0](packages/v0.7.0/) 中的副本。
    在该目录执行 `shasum -a 256 -c SafeCleanMac-0.7.0-preview-arm64.dmg.sha256`，显示 `OK` 后打开 DMG。
 2. 将 `Safe Clean Mac.app` 拖到 Applications。
 3. 推出磁盘映像，从 Applications 打开应用。
