@@ -49,37 +49,56 @@ struct ApplicationResultsView: View {
     }
 }
 
-struct CandidateActionsView: View {
+struct CandidateInspector: View {
     let file: FileSnapshot
     @ObservedObject var model: ScanModel
-    @State private var explanation = false
+    let canChangePolicy: Bool
+    let close: () -> Void
+    @State private var copied = false
+
     var body: some View {
-        Button("说明与操作") { explanation = true }.buttonStyle(.bordered).controlSize(.regular).disabled(model.planBusy)
-            .accessibilityLabel("说明与操作：" + URL(fileURLWithPath: file.path).lastPathComponent)
-            .sheet(isPresented: $explanation) {
-                VStack(alignment: .leading, spacing: 18) {
-                    CandidateExplanationView(file: file, model: model)
-                    Text(file.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Divider()
-                    HStack {
-                        if let owner = model.candidateIndex.contexts[file.path]?.owner {
-                            Button("以后忽略此应用") { explanation = false; model.ignoreApplication(owner) }
-                                .disabled(!model.policyError.isEmpty || model.storageBlocked)
-                        }
-                        Button("忽略所在子目录") { explanation = false; model.ignoreParent(of: file) }
-                            .disabled(!model.policyError.isEmpty || model.storageBlocked || URL(fileURLWithPath: file.path).deletingLastPathComponent().path == file.root)
-                    }
-                    HStack {
-                        Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)]) }
-                        Button("复制完整路径") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(file.path, forType: .string) }
-                        Spacer()
-                        Button("关闭") { explanation = false }.keyboardShortcut(.cancelAction)
-                    }
-                }.padding(24).frame(width: 610).fixedSize(horizontal: false, vertical: true).tint(DesktopStyle.accent)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("文件详情", systemImage: "info.circle").font(.headline)
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark").frame(width: 22, height: 22)
+                }.buttonStyle(.plain).help("收起文件详情 (Esc)").accessibilityLabel("收起文件详情")
             }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text((file.path as NSString).lastPathComponent).font(.headline).textSelection(.enabled)
+                    Text(file.path).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("逻辑大小：" + DesktopStyle.bytes(file.size)).monospacedDigit()
+                    HStack {
+                        Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)]) } label: {
+                            Label("Finder", systemImage: "folder")
+                        }.disabled(model.previewOnly).help("在 Finder 中显示")
+                        Button(copied ? "已复制" : "复制完整路径") {
+                            NSPasteboard.general.clearContents()
+                            copied = NSPasteboard.general.setString(file.path, forType: .string)
+                        }
+                    }
+                    Divider()
+                    CandidateExplanationView(file: file, model: model)
+                    Divider()
+                    Text("忽略后将从当前候选和已选中移除，不会移动文件。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Group {
+                        if let owner = model.candidateIndex.contexts[file.path]?.owner {
+                            Button("以后忽略此应用") { close(); model.ignoreApplication(owner) }
+                        }
+                        Button("忽略所在子目录") { close(); model.ignoreParent(of: file) }
+                            .disabled(file.parentPath == file.root)
+                    }.disabled(!canChangePolicy)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
+            }
+        }.padding(14)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(nsColor: .separatorColor)))
     }
 }
-
 struct CandidateExplanationView: View {
     let file: FileSnapshot
     @ObservedObject var model: ScanModel
@@ -105,7 +124,7 @@ struct CandidateExplanationView: View {
 
 struct IgnoreManagementView: View {
     @ObservedObject var model: ScanModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeWorkspace) private var close
     @State private var query = ""
     private var apps: [String] { model.ignorePolicy.applicationIDs.sorted().filter {
         query.isEmpty || $0.localizedCaseInsensitiveContains(query) || (model.catalog[$0]?.name.localizedCaseInsensitiveContains(query) ?? false)
@@ -114,52 +133,67 @@ struct IgnoreManagementView: View {
         query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
     } }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("忽略列表", systemImage: "eye.slash").font(.title3.weight(.semibold))
-            Text("立即保护当前结果、旧选择与已存计划；不阻止恢复既往文件。").font(.caption).foregroundStyle(.secondary)
-            TextField("搜索应用标识或目录", text: $query).textFieldStyle(.roundedBorder)
+        let excluded = model.excludedAreas.sorted().filter {
+            query.isEmpty || $0.localizedCaseInsensitiveContains(query) ||
+                DesktopStyle.name($0).localizedCaseInsensitiveContains(query)
+        }
+        let matchedApps = apps, matchedDirectories = directories
+        let count = matchedApps.count + matchedDirectories.count + excluded.count
+        VStack(alignment: .leading, spacing: 14) {
+            WorkspaceHeading(symbol: "eye.slash",
+                title: "\(model.ignorePolicy.applicationIDs.count) 个应用 · \(model.ignorePolicy.directories.count) 个子目录 · \(model.excludedAreas.count) 个区域",
+                detail: "对当前结果、已有选择与已存计划即时生效，不影响历史文件恢复。")
+            WorkspaceSearch(prompt: "搜索应用、子目录或排除的区域", text: $query)
             if !model.policyError.isEmpty {
                 Label(model.policyError, systemImage: "exclamationmark.shield").foregroundStyle(.orange)
                 Button("重新载入配置") { model.refreshCandidates() }
             }
-            if apps.isEmpty && directories.isEmpty && model.excludedAreas.isEmpty {
+            if count == 0 {
                 BlankState(title: query.isEmpty ? "暂无忽略规则" : "没有匹配规则", symbol: "eye.slash")
             } else {
                 List {
-                    Section("应用") {
-                        ForEach(apps, id: \.self) { id in
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(model.catalog[id]?.name ?? id)
-                                    Text(id).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("移除忽略") { model.changeIgnore { $0.applicationIDs.remove(id) } }
-                            }.padding(.vertical, 4)
+                    if !matchedApps.isEmpty {
+                        Section("应用") {
+                            ForEach(matchedApps, id: \.self) { id in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(model.catalog[id]?.name ?? id)
+                                        Text(id).font(.caption).foregroundStyle(.secondary)
+                                    }.lineLimit(1).truncationMode(.middle).help(id)
+                                    Spacer()
+                                    Button("移除忽略") { model.changeIgnore { $0.applicationIDs.remove(id) } }
+                                        .accessibilityLabel("移除应用忽略：" + id)
+                                }.padding(.vertical, 4)
+                            }
                         }
                     }
-                    Section("子目录") {
-                        ForEach(directories) { item in
-                            HStack {
-                                Text(item.path).font(.caption).lineLimit(2).help(item.path)
-                                Spacer()
-                                Button("移除忽略") { model.changeIgnore { $0.directories.removeAll { $0 == item } } }
-                            }.padding(.vertical, 4)
+                    if !matchedDirectories.isEmpty {
+                        Section("子目录") {
+                            ForEach(matchedDirectories) { item in
+                                HStack {
+                                    Text(item.path).font(.callout).lineLimit(2).truncationMode(.middle).help(item.path)
+                                    Spacer()
+                                    Button("移除忽略") { model.changeIgnore { $0.directories.removeAll { $0 == item } } }
+                                        .accessibilityLabel("移除目录忽略：" + item.path)
+                                }.padding(.vertical, 4)
+                            }
                         }
                     }
-                    Section("既有区域排除 · 在扫描范围中管理") {
-                        ForEach(model.excludedAreas.sorted().filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) {
-                            Text($0).font(.caption)
+                    if !excluded.isEmpty {
+                        Section("已排除的区域 · 在扫描范围中管理") {
+                            ForEach(excluded, id: \.self) {
+                                Text($0).font(.callout).textSelection(.enabled)
+                            }
                         }
                     }
-                }.disabled(model.planBusy || !model.policyError.isEmpty)
+                }.workspaceList().disabled(model.planBusy || !model.policyError.isEmpty)
             }
-            Text("移除忽略不会自动选择或清理文件。尚未扫描的项目需要重新扫描。").font(.caption).foregroundStyle(.secondary)
             HStack {
+                Text("匹配 \(count) 项").monospacedDigit()
                 if model.planBusy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.planBusy)
+                Text("移除忽略不会自动选择或清理文件。").font(.callout).foregroundStyle(.secondary)
             }
-        }.padding(24).frame(width: 800, height: 570).tint(DesktopStyle.accent)
+        }.padding(20).windowCommands(escape: close)
     }
 }

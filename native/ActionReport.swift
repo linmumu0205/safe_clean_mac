@@ -14,6 +14,7 @@ struct ActionReport: Identifiable, Sendable {
 
 struct ActionReportView: View {
     let report: ActionReport
+    var onDone: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -42,7 +43,9 @@ struct ActionReportView: View {
             HStack {
                 Text("移入废纸篓不会立即释放空间。").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                Button("完成") {
+                    if let onDone { onDone() } else { dismiss() }
+                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
             }
         }.padding(24).frame(width: 740, height: 480).tint(DesktopStyle.accent)
     }

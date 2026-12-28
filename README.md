@@ -6,21 +6,41 @@
 当前主要使用方式是原生 SwiftUI 桌面应用：扫描已知缓存与日志区域，查看明细，
 手动选择并通过预检、最终确认后移入系统废纸篓，可从“历史与恢复”核对和原位恢复。
 
-> **当前预发布版：0.6.0 Preview 1（build 8）** · [版本说明与附件](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.6.0-preview.1)
+> **当前桌面测试版：0.7.0（build 9）** · [下载与安装](#下载与安装) · [变更说明](RELEASE_NOTES_V0.7.0.md)
+>
 > 支持 Apple Silicon，要求 macOS 13 或以上。不需要 Python 或 Web 服务。
 > 安装包使用 ad hoc 签名，尚未获得 Developer ID 签名与 Apple 公证。
 > 不承诺绝对不会误删；缓存目录和年龄阈值不能证明文件一定可以清理。
 
-**0.6.0**：支持真正的整页多选、目录分组、跨页选择、撤销和深浅外观切换。
-进入审查时自动预检，集中确认一次。**用途待核对的文件也会纳入执行范围**；
-可能含个人内容的分组默认保留，需在审查页主动纳入。详见 [变更说明](RELEASE_NOTES_V0.6.0.md)。
+**0.7.0 的主要变化**：候选文件、扫描范围、忽略列表、历史与恢复、已存计划、
+覆盖详情和批次明细改用原生浏览窗口。可用左上角的系统按钮关闭、最小化或全屏，
+也可以从主窗口侧栏返回最小化的页面。文件说明改为详情栏，按 `Esc` 先收起详情。
+关闭文件列表不清空本次扫描的全局选择，也不移动文件。[查看窗口操作与快捷键](README_DESKTOP.md#浏览窗口与快捷键)。
 
-从旧版升级请先阅读 [升级与降级限制](UPGRADE.md)，退出全部旧版后再替换应用。
-接管后不支持降级写入，部分早期版本无法识别新的兼容标记。
+仍支持整页多选、目录分组、跨页选择、撤销和深浅外观切换。进入审查时自动预检，
+集中确认一次。**选中的“用途待核对”文件会纳入执行范围**；可能含个人内容的分组
+默认保留，需在审查页主动纳入。恢复也须单独核对和确认。
+
+**升级前**请先阅读 [升级与降级限制](UPGRADE.md)，备份重要文件、退出全部旧版后再替换应用。
+首次启动完整版即可接管旧数据，接管后不支持再用 0.6.0 写入。
 
 ## 下载与安装
 
-### 0.6.0 Preview 1（Apple Silicon）
+### 0.7.0 测试包（Apple Silicon）
+
+[下载 DMG](https://github.com/linmumu0205/safe_clean_mac/raw/refs/heads/main/packages/v0.7.0/SafeCleanMac-0.7.0-preview-arm64.dmg) · [下载 SHA-256 校验文件](https://github.com/linmumu0205/safe_clean_mac/raw/refs/heads/main/packages/v0.7.0/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256) · [仓库副本](packages/v0.7.0/) · [验收记录](VALIDATION_V0.7.0.md)
+
+将两个文件下载到同一目录，在该目录执行以下命令，显示 `OK` 后再打开 DMG：
+
+```bash
+shasum -a 256 -c SafeCleanMac-0.7.0-preview-arm64.dmg.sha256
+```
+
+该 DMG 的 SHA-256 为 `896df15911d7af25bfd1d7cb228d892ca68a9f9bc735304ebe5fe45b579a1e24`。
+只想体验界面时，可运行 `bash scripts/build-ui-preview.sh`，打开 `dist/Safe Clean UI Preview.app`。
+该独立预览使用合成数据，不接管现有数据。**DMG 中的应用不是只读预览。**
+
+### 0.6.0 Preview 1（历史版本，Apple Silicon）
 
 - [下载 DMG](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.6.0-preview.1/SafeCleanMac-0.6.0-preview-arm64.dmg) · [下载 SHA-256 文件](https://github.com/linmumu0205/safe_clean_mac/releases/download/v0.6.0-preview.1/SafeCleanMac-0.6.0-preview-arm64.dmg.sha256) · [仓库内的同版副本](packages/v0.6.0/)
 - SHA-256：`b875bf38493338ab0132f1c38cf05fbaa09cbde7c939b0379d675178ad5f68cd`
@@ -31,8 +51,6 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 ```
 
 显示 `OK` 表示文件与校验值一致，不代表已经过 Apple 公证。[查看 0.6.0 本地验收记录](VALIDATION_V0.6.0.md)。
-只想体验界面时，可从源码运行 `bash scripts/build-ui-preview.sh`，打开 `dist/Safe Clean UI Preview.app`。
-该预览使用合成数据，不接管现有数据。
 
 ### 0.5.0 测试包（Apple Silicon，旧版操作流程）
 
@@ -67,7 +85,7 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 
 ## 使用方式
 
-### 0.6.0 如何选择
+### 0.7.0 如何选择
 
 | 文件提示 | 批量选择 | 需要注意 |
 | --- | --- | --- |
@@ -77,7 +95,7 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 | 需额外关注 | 可选入，默认不移入 | 可能含个人内容，按分组勾选“本次纳入”后重新预检 |
 
 规则不读取文件内容，年龄、扩展名和应用归属都不能证明可删除。0.5.0 下载包仍按
-[旧版说明](RELEASE_NOTES_V0.5.0.md)跳过后两类批选。以下流程针对 0.6.0。
+[旧版说明](RELEASE_NOTES_V0.5.0.md)跳过后两类批选。以下流程自 0.6.0 起适用。
 
 - “全选本页”覆盖本页匹配的全部文件，包括折叠项；“选择全部匹配”覆盖当前应用或区域搜索结果的所有页。
 - 目录复选框只作用于本页同一直接父目录的文件。目录菜单可跨页选择该目录的匹配项，不递归选择其他子目录。
@@ -142,7 +160,7 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 
 - 在“按应用 / 按区域”间切换，同一应用跨区域聚合，保留原路径和选择状态。
 - 未识别内容进入“归属未确认”，不推断为无用残留；应用图标采用统一回退图标。
-- 点击文件旁“说明与操作”，核对归属依据、置信度、候选规则和处理影响。
+- 点击文件右侧的信息按钮，核对完整路径、归属依据、置信度、候选规则和处理影响。
 - 点击“以后忽略此应用”或“忽略所在子目录”，立即限制当前选择和旧计划。
 - 在侧栏“忽略列表”查看、搜索和移除规则。恢复忽略不会自动选中文件，
   尚未保留的候选需重新扫描。
@@ -150,7 +168,7 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 
 ### 保存与继续扫描计划
 
-- “保存扫描计划”仅保存路径和元数据，不执行清理。
+- “保存当前计划”仅保存路径和元数据，不执行清理。
 - 在侧栏“浏览已存计划”选择记录，点击“核验并载入”。
 - 应用按当前范围、年龄和文件身份重新核验，变化或不符合条件的文件会跳过。
 - 载入后仍需手动选择并确认，保存计划不等于授权自动清理。
@@ -205,7 +223,8 @@ shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 要求 Apple Silicon Mac、macOS 13+ 和可用的 Apple Command Line Tools（`xcrun`）。
 当前测试 DMG 仅面向 Apple Silicon，Intel 尚未经过真实机器运行验收。
 
-需要复现本版时，使用完整 Git 历史检出 `v0.6.0-preview.1`。升级测试会读取旧版提交，不要使用浅克隆或源码压缩包。
+在包含 0.7.0 改动的工作区运行。升级测试会读取 0.6.0 等历史提交，需要完整 Git 历史，
+不要使用浅克隆或源码压缩包。
 
 ```bash
 bash scripts/test-native.sh
@@ -217,8 +236,8 @@ bash scripts/build-macos.sh --preview
 
 ```text
 dist/Safe Clean Mac.app
-dist/SafeCleanMac-0.6.0-preview-arm64.dmg
-dist/SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
+dist/SafeCleanMac-0.7.0-preview-arm64.dmg
+dist/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256
 ```
 
 其他检查：
@@ -228,9 +247,12 @@ dist/SafeCleanMac-0.6.0-preview-arm64.dmg.sha256
 xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
 
 # 只读挂载 DMG，验证包结构和应用签名完整性，完成后卸载
-SAFE_CLEAN_EXPECTED_VERSION=0.6.0 SAFE_CLEAN_EXPECTED_BUILD=8 \
-  bash scripts/verify-dmg.sh dist/SafeCleanMac-0.6.0-preview-arm64.dmg
-(cd dist && shasum -a 256 -c SafeCleanMac-0.6.0-preview-arm64.dmg.sha256)
+SAFE_CLEAN_EXPECTED_VERSION=0.7.0 SAFE_CLEAN_EXPECTED_BUILD=9 \
+  bash scripts/verify-dmg.sh dist/SafeCleanMac-0.7.0-preview-arm64.dmg
+(cd dist && shasum -a 256 -c SafeCleanMac-0.7.0-preview-arm64.dmg.sha256)
+
+# 需要图形会话：原生窗口生命周期、快捷键隔离和合成布局
+bash scripts/test-model.sh --windows
 
 # 可选性能对照（会在 dist 下短暂创建 1 万和 10 万个空夹具文件）
 bash scripts/benchmark-v050.sh
@@ -239,7 +261,8 @@ bash scripts/benchmark-v050.sh
 bash scripts/build-ui-preview.sh
 ```
 
-本版经核验的 DMG 与校验文件位于 `packages/v0.6.0/`，与 GitHub 预发布附件对应。
+本版经核验的 DMG 与校验文件位于 `packages/v0.7.0/`。自行重新构建的映像
+应使用该次构建在 `dist/` 生成的校验文件，不应混用不同构建的摘要。
 `dist/` 不提交，不上传构建缓存、日志、临时夹具
 或个人操作记录。历史 GitHub Release 资产保留；新建标签或 Release 需要另行授权。
 正式签名、公证配置和已知限制见 [原生开发说明](native/README.md)。
@@ -261,6 +284,8 @@ python3 safe_clean_web.py
 
 ## 详细文档
 
+- [0.7.0 变更说明](RELEASE_NOTES_V0.7.0.md)
+- [0.7.0 窗口、快捷键、升级和打包验收](VALIDATION_V0.7.0.md)
 - [0.6.0 变更说明](RELEASE_NOTES_V0.6.0.md)
 - [0.6.0 本地验收](VALIDATION_V0.6.0.md)
 - [0.5.0 界面和交互约定](UI_SPEC_V0.5.0.md)

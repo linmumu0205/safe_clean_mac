@@ -3,10 +3,15 @@ import AppKit
 
 struct ScanScopeView: View {
     @ObservedObject var model: ScanModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeWorkspace) private var close
     @State private var query = ""
     @State private var category = ScanCategory.all
     @State private var onlyExcluded = false
+
+    private func refresh() {
+        guard !model.discovering, !model.running, !model.storageBlocked else { return }
+        model.discoverAreas()
+    }
 
     private var matching: [ScanArea] {
         model.availableAreas.filter {
@@ -19,30 +24,38 @@ struct ScanScopeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "slider.horizontal.3").font(.title2).foregroundStyle(DesktopStyle.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("扫描范围").font(.title3.weight(.semibold))
-                    Text("已发现 \(model.availableAreas.count) 个区域 · 已启用 \(model.availableAreas.filter { !model.excludedAreas.contains($0.id) }.count) 项")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
+            HStack {
+                let enabled = model.availableAreas.filter { !model.excludedAreas.contains($0.id) }.count
+                WorkspaceHeading(symbol: "slider.horizontal.3",
+                    title: model.discovering ? "正在检测区域…" : "已启用 \(enabled) / \(model.availableAreas.count) 个区域",
+                    detail: "取消勾选后，该区域将从候选结果和现有选择中移除。")
                 if model.discovering { ProgressView().controlSize(.small) }
-                Button(action: model.discoverAreas) { Image(systemName: "arrow.clockwise") }
-                    .help("重新检测区域").disabled(model.discovering)
+                #if SAFE_CLEAN_UI_PREVIEW
+                Text("模拟刷新 \(model.previewRefreshes)").font(.caption)
+                #endif
+                Button(action: refresh) { Label("重新检测", systemImage: "arrow.clockwise") }
+                    .disabled(model.discovering || model.running || model.storageBlocked).help("重新检测 (Command+R)")
             }
-            HStack(spacing: 16) {
-                TextField("搜索区域或应用标识", text: $query).textFieldStyle(.roundedBorder)
-                Toggle("仅看已排除", isOn: $onlyExcluded).toggleStyle(.switch).controlSize(.small)
+            WorkspaceSearch(prompt: "搜索区域或应用标识", text: $query)
+            HStack {
+                Picker("分类", selection: $category) {
+                    ForEach(ScanCategory.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).frame(width: 340)
+                Spacer()
+                Toggle("仅看已排除", isOn: $onlyExcluded).toggleStyle(.switch)
             }
-            Picker("分类", selection: $category) {
-                ForEach(ScanCategory.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).frame(width: 360)
-            Divider()
-            if matching.isEmpty {
-                BlankState(title: model.discovering ? "正在检测区域…" : "没有匹配的区域", symbol: "magnifyingglass")
+            let items = matching
+            if items.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(model.discovering ? "正在检测区域…" : "没有匹配的区域").foregroundStyle(.secondary)
+                    if !query.isEmpty || category != .all || onlyExcluded {
+                        Button("重置筛选") { query = ""; category = .all; onlyExcluded = false }
+                    }
+                    Spacer()
+                }.frame(maxWidth: .infinity)
             } else {
-                List(matching) { area in
+                List(items) { area in
                     Toggle(isOn: Binding(get: { !model.excludedAreas.contains(area.id) },
                                          set: { model.setIncluded($0, area: area) })) {
                         HStack(spacing: 12) {
@@ -56,17 +69,18 @@ struct ScanScopeView: View {
                             Text(model.excludedAreas.contains(area.id) ? "已排除" : "已启用")
                                 .font(.caption).foregroundStyle(.secondary)
                         }.padding(.vertical, 5).help(area.url.path)
-                    }.toggleStyle(.checkbox).disabled(model.planBusy || model.running)
-                }.listStyle(.inset)
+                    }.toggleStyle(.checkbox).disabled(model.planBusy || model.running || model.previewOnly ||
+                                                      model.storageBlocked || !model.policyError.isEmpty)
+                }.workspaceList()
             }
             Divider()
             HStack {
-                Text("\(matching.count) 项匹配").font(.caption).foregroundStyle(.secondary)
+                Text("匹配 \(items.count) 个区域").fontWeight(.medium)
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                Text(model.previewOnly ? "仅演示，不更改扫描范围" : "更改自动保存，重新启用后请再次扫描。")
+                    .font(.callout).foregroundStyle(.secondary)
             }
-        }.padding(24).frame(width: 800, height: 580).tint(DesktopStyle.accent)
+        }.padding(20).windowCommands(escape: close, refresh: refresh)
     }
 }
 
@@ -85,7 +99,7 @@ private enum HistoryFilter: String, CaseIterable, Identifiable {
 
 struct OperationHistoryView: View {
     @ObservedObject var model: ScanModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeWorkspace) private var close
     @State private var filter = HistoryFilter.all
     @State private var query = ""
     @State private var batch: UUID?
@@ -98,15 +112,28 @@ struct OperationHistoryView: View {
         model.eligibility[op.id] ?? .uncertain
     }
 
+    private var canRefresh: Bool { frozen.isEmpty && !model.planBusy && !model.running && !model.storageBlocked }
+    private func refresh() {
+        guard canRefresh else { return }
+        chosen = []
+        batch = nil
+        model.refreshHistory()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if frozen.isEmpty { history } else { review }
-        }.padding(24).frame(width: 860, height: 590).tint(DesktopStyle.accent)
+            history
+        }.padding(20).tint(DesktopStyle.accent)
+            .windowCommands(escape: close, refresh: refresh)
+            .sheet(isPresented: Binding(get: { !frozen.isEmpty }, set: { if !$0 { frozen = [] } })) {
+                VStack(alignment: .leading, spacing: 14) { review }
+                    .padding(22).frame(width: 690, height: 460)
+            }
             .onDisappear { model.cancelHistory() }
             .onChange(of: searching) { active in
                 if !active { DesktopStyle.announce(model.historyError.isEmpty ? "历史核对完成，匹配 \(rows.count) 条" : "历史读取失败") }
             }
-            .onChange(of: model.batchActive) { if $0 { dismiss() } }
+            .onChange(of: model.batchActive) { if $0 { frozen = [] } }
             .onChange(of: model.historyError) { value in
                 if !value.isEmpty { DesktopStyle.announce("历史读取失败，请检查后刷新") }
             }
@@ -114,10 +141,15 @@ struct OperationHistoryView: View {
 
     @ViewBuilder private var history: some View {
         HStack {
-            Label("历史与恢复", systemImage: "clock.arrow.circlepath").font(.title2.bold())
-            Spacer()
-            if model.previewOnly { Text("隔离夹具 · 不操作文件") }
-            Button("刷新核对") { chosen = []; batch = nil; model.refreshHistory() }.disabled(model.planBusy)
+            WorkspaceHeading(symbol: "clock.arrow.circlepath",
+                title: model.planBusy ? "正在核对记录…" : "共 \(model.operations.count.formatted()) 条操作记录",
+                detail: model.previewOnly ? "隔离夹具 · 不操作文件" : "仅可选择已核对且可恢复的文件，不覆盖原位置已有文件。")
+            #if SAFE_CLEAN_UI_PREVIEW
+            Text("模拟刷新 \(model.previewRefreshes)").font(.caption)
+            #endif
+            Button(action: refresh) {
+                Label("刷新核对", systemImage: "arrow.clockwise")
+            }.disabled(!canRefresh).help("重新核对所有记录并清空恢复选择 (Command+R)")
         }
         HStack {
             Picker("批次", selection: $batch) {
@@ -128,11 +160,11 @@ struct OperationHistoryView: View {
                 }
             }
             if let batch {
-                Button("查看批次结果") { dismiss(); model.openBatch(batch) }.disabled(model.planBusy)
+                Button("查看批次结果") { close(); model.openBatch(batch) }.disabled(model.planBusy)
             }
         }
         HStack {
-            TextField("搜索原文件路径", text: $query).textFieldStyle(.roundedBorder)
+            WorkspaceSearch(prompt: "搜索原文件路径", text: $query)
             Picker("恢复资格", selection: $filter) {
                 ForEach(HistoryFilter.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).frame(width: 380)
@@ -143,9 +175,16 @@ struct OperationHistoryView: View {
             } else if !model.historyError.isEmpty {
                 BlankState(title: model.historyError, symbol: "exclamationmark.triangle")
             } else if rows.isEmpty {
-                BlankState(title: model.operations.isEmpty ? "暂无操作记录" : "没有匹配的操作记录，请修改条件或查看批次结果", symbol: "magnifyingglass")
+                if model.operations.isEmpty {
+                    BlankState(title: "暂无操作记录", symbol: "clock")
+                } else {
+                    VStack(spacing: 10) {
+                        Text("没有匹配的操作记录").foregroundStyle(.secondary)
+                        Button("重置筛选") { query = ""; batch = nil; filter = .all }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
-                List(rows) { op in row(op) }
+                List(rows) { op in row(op) }.workspaceList()
             }
         }.task(id: "\(query)|\(filter.rawValue)|\(batch?.uuidString ?? "")|\(model.planBusy)") {
             guard !model.planBusy else { return }
@@ -166,13 +205,13 @@ struct OperationHistoryView: View {
         }
         Divider()
         HStack {
-            Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-            Text("匹配 \(rows.count) 条 · 跨筛选已选 \(chosen.count) 项")
+            Text("匹配 \(rows.count) 条 · 跨筛选已选 \(chosen.count) 项").monospacedDigit()
             Spacer()
-            Button("清除全部恢复选择") { chosen.removeAll() }.disabled(chosen.isEmpty)
+            Button("清空恢复选择") { chosen.removeAll() }.disabled(chosen.isEmpty)
             Button("审查恢复（\(chosen.count)）") {
                 frozen = model.operations.filter { chosen.contains($0.id) && status($0) == .ready }
-            }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty || model.planBusy || searching)
+            }.buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(chosen.isEmpty || model.planBusy || searching || !model.historyError.isEmpty)
         }
     }
 
@@ -183,14 +222,16 @@ struct OperationHistoryView: View {
                 if value && state == .ready { chosen.insert(op.id) } else { chosen.remove(op.id) }
             })).labelsHidden().toggleStyle(.checkbox).disabled(state != .ready)
                 .accessibilityLabel("选择恢复：" + op.source.path).accessibilityValue(state.rawValue)
-            Text(op.source.path).lineLimit(1).truncationMode(.middle).help(op.source.path)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 4) {
+                Text((op.source.path as NSString).lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(op.source.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }.help(op.source.path).textSelection(.enabled)
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
                 Text(state.rawValue + " · " + op.createdAt.formatted()).font(.headline)
                 Text(state.guidance).font(.callout).foregroundStyle(.secondary)
                 if let message = op.message { Text(DesktopStyle.operationReason(message)).lineLimit(2).help(DesktopStyle.operationReason(message)) }
-            }
+            }.frame(maxWidth: 340, alignment: .trailing)
         }.padding(.vertical, 7)
     }
 

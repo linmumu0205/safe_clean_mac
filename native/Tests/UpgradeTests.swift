@@ -178,7 +178,7 @@ func runUpgradeTests(home: URL) throws {
     let emptyRecords = try OperationDatabase(directory: freshBase.appendingPathComponent("Operations")).read()
     try expect(emptyRecords.isEmpty && tryValue { try DatabaseUpgrade.inspect(freshBase.appendingPathComponent("Operations/operations.sqlite3")) } == 1, "new user receives versioned empty store")
     try expect(tryValue { try freshCoordinator.prepare().backup } == nil, "new user repeat startup is idempotent")
-    for (key, build, reader) in [("V030", 4, 1), ("V041", 6, 2), ("V050", 7, 3)] {
+    for (key, build, reader) in [("V030", 4, 1), ("V041", 6, 2), ("V050", 7, 3), ("V060", 8, 3)] {
         guard let writer = ProcessInfo.processInfo.environment["SAFE_CLEAN_" + key + "_WRITER"] else { throw UpgradeError.corrupt }
         for stage in ["normal", "backed-up", "database-migrated", "before-manifest"] {
             let (oldRoot, oldPrefs, oldIDs) = try fixture(key + "-" + stage, writerOverride: writer)
@@ -211,6 +211,8 @@ func runUpgradeTests(home: URL) throws {
             let restored = try Data(contentsOf: URL(fileURLWithPath: record.source.path))
             try expect(restored == Data("legacy restorable.data".utf8), key + " moved file restores exactly after upgrade")
             let newMarker = try CompatibilityGuard.manifest(at: oldBase)!
+            try expect(newMarker.minimumWriterBuild == AppDataVersion.build &&
+                       newMarker.applicationVersion == AppDataVersion.application, key + " adopted by current writer")
             try expect(rejected { try CompatibilityGuard.validate(newMarker, reader: reader, build: build) }, key + " guard refuses downgraded writer")
             if build >= 6 {
                 let batches = BatchStore(directory: journal.directory.appendingPathComponent("Batches"))
@@ -225,7 +227,7 @@ func runUpgradeTests(home: URL) throws {
     try PrivateDataFile.write(JSONEncoder().encode(adopted), to: freshBase.appendingPathComponent("Compatibility.json"))
     try fm.moveItem(at: freshBase.appendingPathComponent("Operations/operations.sqlite3"), to: freshBase.appendingPathComponent("other-db"))
     try expect(rejected { _ = try freshCoordinator.prepare() }, "missing build 7 DB must not become a new database")
-    print("PASS: published 0.3, 0.4.1 and 0.5.0 writers, three upgrade interruption windows, unchanged plans/preferences/ignores, exact restoration, downgrade guard")
+    print("PASS: published 0.3, 0.4.1, 0.5.0 and 0.6.0 writers, three upgrade interruption windows, unchanged plans/preferences/ignores, exact restoration, downgrade guard")
     print("PASS: published 0.2 fixtures, live WAL backup, plan/history/ignore continuity, actual restore, upgrade crash resume, permissions/write failure, ENOSPC, new user and future-version guards")
 }
 

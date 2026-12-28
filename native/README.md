@@ -1,10 +1,25 @@
 # macOS desktop preview
 
-Current source and package: **0.6.0 Preview 1, build 8**.
+Current build: **0.7.0, build 9**, Apple Silicon, macOS 13+.
+[Download instructions](../README.md#下载与安装) · [Repository DMG and SHA-256 file](../packages/v0.7.0/).
+See [validation](../VALIDATION_V0.7.0.md) and [upgrade limits](../UPGRADE.md).
+Starting the full app can adopt the existing store and set minimum writer build 9.
+Use the separate UI preview to try the interface without adopting real data.
+
+Previous release: **0.6.0 Preview 1, build 8**.
 [GitHub pre-release](https://github.com/linmumu0205/safe_clean_mac/releases/tag/v0.6.0-preview.1) and
 [repository copy](../packages/v0.6.0/) include the Apple Silicon DMG and SHA-256 file.
 GitHub pre-releases `v0.4.0-preview.1` and `v0.4.1-preview.1` now provide the
 original verified DMGs and checksums. This remains an unsigned-by-Developer-ID preview.
+
+0.7.0 adds a native, resizable browsing window per main scan.
+Only browsing moved out of sheets. Cleanup and restoration still require
+explicit review. A sidebar reveal requests activation before deminiaturizing;
+key focus is restored after AppKit finishes the transition. Window shortcuts
+are local to the event's key window and suppressed for attached reviews.
+On a Mac with a graphical session, run `bash scripts/test-model.sh --windows`
+to check the window lifecycle and render synthetic light/dark layouts under
+`dist/workspace-*.png`. This test is separate from headless model tests.
 
 0.6.0 separates selection from execution. Page and match selection include all
 current candidates; Shift extends over displayed rows only. ReviewPlan freezes
@@ -30,6 +45,8 @@ below remain historical, not new performance claims.
 
 | Module | Responsibility |
 | --- | --- |
+| `WorkspaceWindow.swift` | Native browsing window, session-local frame reuse, search, modal navigation guard and batch handoff |
+| `WindowCommands.swift` | Local key dispatch, text editing and IME isolation, key-window and transition guards, menu validation |
 | `ScanCore.swift`, `CoverageViews.swift` | Explicit discovery/scan coverage, bounded error detail, no extrapolation |
 | `FileQuery.swift` | Revision-owned sort indexes, cooperative cancellation inside sorting/filtering |
 | `FileQueryModel.swift`, `FileReviewView.swift` | Debounce, generation guards, directory summaries, page and match selection, single-step undo |
@@ -95,9 +112,9 @@ bash scripts/build-macos.sh
 Outputs in `dist/`:
 
 - `Safe Clean Mac.app`
-- `SafeCleanMac-0.6.0-preview-arm64.dmg` and its `.sha256` file (local build output)
+- `SafeCleanMac-0.7.0-preview-arm64.dmg` and its `.sha256` file (local build output)
 
-The previous verified repository copy and checksum live in `../packages/v0.5.0/`.
+The previous verified repository copy and checksum live in `../packages/v0.6.0/`.
 
 The DMG contains the app and a shortcut to Applications. The application
 requires macOS 13 or later and does not require Python or a local web server.
@@ -126,7 +143,7 @@ released. Users must quit old versions before upgrading; downgrade is unsupporte
 Backups contain metadata/records, not trashed file bytes, and are never restored
 over live history automatically. See [upgrade guide](../UPGRADE.md).
 
-Core tests compile writers against pinned commits `0c6f5a4`, `499cece`, `57a451e` and `8e95335`,
+Core tests compile writers against pinned commits `0c6f5a4`, `499cece`, `57a451e`, `8e95335` and `4e1b0be`,
 then validate old plans, mixed SQLite/JSON history, restoration, live WAL backup,
 three subprocess abrupt-exit stages, write/space failure injection, tampered
 backups and future-version refusal. Preferences are exported from the old writer
@@ -157,7 +174,9 @@ not been exercised with real credentials on this machine.
 Verify package layout and embedded app integrity without installing it:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.6.0-preview-arm64.dmg
+SAFE_CLEAN_EXPECTED_VERSION=0.7.0 SAFE_CLEAN_EXPECTED_BUILD=9 \
+  bash scripts/verify-dmg.sh dist/SafeCleanMac-0.7.0-preview-arm64.dmg
+(cd dist && shasum -a 256 -c SafeCleanMac-0.7.0-preview-arm64.dmg.sha256)
 ```
 
 The verifier mounts read-only and checks the app executable, plist, signature
@@ -171,14 +190,14 @@ refuses to overwrite an existing app, and verifies the copied bundle against the
 mounted original:
 
 ```bash
-bash scripts/verify-dmg.sh dist/SafeCleanMac-0.6.0-preview-arm64.dmg dist/install-test
+SAFE_CLEAN_EXPECTED_VERSION=0.7.0 SAFE_CLEAN_EXPECTED_BUILD=9 \
+  bash scripts/verify-dmg.sh dist/SafeCleanMac-0.7.0-preview-arm64.dmg "$(mktemp -d "$PWD/dist/install-test.XXXXXX")"
 ```
 
-On the development Mac, a copy from the DMG was verified and successfully opened
-after ejecting the image and quitting the original build-directory application.
-This is local installation-copy validation, not a clean-machine or downloaded
-Gatekeeper acceptance test. The CI workflow checks copying but does not run GUI
-automation.
+For 0.7.0 the mounted copy was compared with the local app and verified without
+launching it. GUI validation used only the isolated synthetic preview. This is
+not a clean-machine or downloaded Gatekeeper acceptance test. CI checks copying
+but does not run GUI automation.
 
 ## Scan semantics
 
@@ -220,14 +239,11 @@ apps, real-world permission failures or cold-disk performance. See
 `../VALIDATION_V0.3.0.md` for measured results and remaining limitations.
 
 The desktop UI uses a persistent sidebar, summary counters, searchable category
-filters, and per-area file review. Scope and operation-history sheets share the
+filters, and per-area file review. Scope and operation-history windows share the
 same typography, spacing and adaptive accent color. Management UI is separated
 into `ManagementViews.swift`; formatting and shared states live in
-`Presentation.swift`. Scope category filtering, excluded-only empty results,
-history empty states, and history Escape-to-close were verified in the real app.
-Populated history was verified separately in dark and light appearance using
-four clearly labeled read-only fixtures, including long paths and interrupted
-records. Restorable and attention filters produced the expected one/two rows.
+`Presentation.swift`. The synthetic preview exposes a refresh counter for scope,
+history and plans so shortcut routing can be checked without reading user data.
 
 To build the isolated history UI checker:
 
@@ -264,7 +280,7 @@ does not clean anything or authorize later deletion.
 
 Plans currently use versioned JSON files. Publishing is atomic and refuses to
 overwrite an existing ID. A corrupt history file is reported as a read failure.
-The desktop review sheet shows 50/100/200 matching files per page with path
+The candidate window shows 50/100/200 matching files per page with path
 search and explicit checkboxes. Selections start empty. Cleanup requires a frozen
 review, preflight and confirmation. History supports single and batch restoration. New operation records use
 SQLite transactions in `Operations/operations.sqlite3`, with WAL, FULL

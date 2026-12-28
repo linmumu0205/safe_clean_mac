@@ -3,9 +3,12 @@ import SwiftUI
 
 extension NSAlert {
     @MainActor func runCancellableModal() -> NSApplication.ModalResponse {
-        // Keep Return on the safe default while allowing Escape to cancel this alert only.
+        // Return, keypad Enter and Escape always choose the non-mutating first
+        // response, including when a different button has keyboard focus.
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53, NSApp.modalWindow === self.window {
+            if [36, 76, 53].contains(event.keyCode), NSApp.modalWindow === self.window,
+               event.window === self.window,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
                 NSApp.stopModal(withCode: .alertFirstButtonReturn)
                 return nil
             }
@@ -74,6 +77,7 @@ final class SafeCleanAppDelegate: NSObject, NSApplicationDelegate {
 
 struct BatchWindowGuard: NSViewRepresentable {
     @ObservedObject var model: ScanModel
+    let workspace: WorkspaceWindow
 
     final class GuardView: NSView {
         var attach: ((NSWindow) -> Void)?
@@ -85,11 +89,15 @@ struct BatchWindowGuard: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, NSWindowDelegate {
         weak var model: ScanModel?
+        var workspace: WorkspaceWindow?
+        weak var owner: NSWindow?
         weak var previous: NSWindowDelegate?
         var waiting = false
         var allowClose = false
 
         func install(_ window: NSWindow) {
+            owner = window
+            workspace?.attach(to: window)
             if window.delegate !== self { previous = window.delegate; window.delegate = self }
         }
 
@@ -100,8 +108,17 @@ struct BatchWindowGuard: NSViewRepresentable {
             previous?.responds(to: selector) == true ? previous : super.forwardingTarget(for: selector)
         }
 
+        func windowWillClose(_ notification: Notification) {
+            workspace?.ownerClosed()
+            previous?.windowWillClose?(notification)
+        }
+
         func windowShouldClose(_ sender: NSWindow) -> Bool {
             guard let model, model.batchActive, !allowClose else {
+                if workspace?.reviewing == true || workspace?.window?.attachedSheet != nil {
+                    workspace?.reveal()
+                    return false
+                }
                 return previous?.windowShouldClose?(sender) ?? true
             }
             guard !waiting, BatchWindowRegistry.shared.confirmStop("关闭窗口") else { return false }
@@ -123,12 +140,22 @@ struct BatchWindowGuard: NSViewRepresentable {
         let view = GuardView()
         let coordinator = context.coordinator
         coordinator.model = model
+        coordinator.workspace = workspace
         BatchWindowRegistry.shared.register(model)
         view.attach = { window in coordinator.install(window) }
         return view
     }
     func updateNSView(_ view: GuardView, context: Context) {
         context.coordinator.model = model
+        context.coordinator.workspace = workspace
         if let window = view.window { context.coordinator.install(window) }
+    }
+    static func dismantleNSView(_ view: GuardView, coordinator: Coordinator) {
+        view.attach = nil
+        if let owner = coordinator.owner, owner.delegate === coordinator {
+            owner.delegate = coordinator.previous
+        }
+        coordinator.workspace?.ownerClosed()
+        coordinator.workspace = nil
     }
 }

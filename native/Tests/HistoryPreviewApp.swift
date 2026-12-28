@@ -60,6 +60,11 @@ struct HistoryPreviewApp: App {
             previewResults.append(row)
         }
         model.results = previewResults
+        model.availableAreas = previewResults.map { ScanArea(id: $0.id, url: URL(fileURLWithPath: $0.path)) }
+        model.savedPlans = [30, 60, 90].map { days in
+            PlanSummary(schemaVersion: 1, id: UUID(), createdAt: Date().addingTimeInterval(Double(-days * 3600)),
+                        days: days, partial: days == 60)
+        }
         model.rawResults = model.results
         model.coverage = model.results.map {
             CoverageEntry(id: $0.id, path: $0.path, status: $0.incomplete ? .partial : .completed,
@@ -95,7 +100,7 @@ struct HistoryPreviewApp: App {
                 } else if screen == "applications" || screen == "error" || screen == "upgrade" {
                     MainView(model: model)
                 } else if screen == "history" {
-                    OperationHistoryView(model: model)
+                    OperationHistoryView(model: model).environment(\.closeWorkspace, { screen = "applications" })
                 } else {
                     ActionReportView(report: ActionReport(moved: ["/UI-Preview/completed.data"],
                         failures: screen == "success" ? [] : [
@@ -103,7 +108,7 @@ struct HistoryPreviewApp: App {
                                           reason: PlanError.changedFile.errorDescription ?? "Changed"),
                             ActionFailure(path: "/UI-Preview/Library/Caches/restricted/cache.db",
                                           reason: "没有访问权限，文件未完成处理。")
-                        ]))
+                        ]), onDone: { screen = "applications" })
                 }
             }.font(large ? .system(size: 17) : .body)
                 .onChange(of: screen) { value in

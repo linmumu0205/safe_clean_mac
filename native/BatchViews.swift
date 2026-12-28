@@ -2,7 +2,7 @@ import SwiftUI
 
 struct BatchExecutionView: View {
     @ObservedObject var model: ScanModel
-    @State private var details = false
+    let showDetails: (BatchReport) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -34,16 +34,15 @@ struct BatchExecutionView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
             HStack {
-                if model.batchReport != nil { Button("逐项结果与关联日志") { details = true } }
+                if let report = model.batchReport {
+                    Button("逐项结果与关联日志") { showDetails(report) }.disabled(model.batchActive)
+                }
                 Spacer()
                 if !model.batchActive {
                     Button("返回扫描结果") { model.batchReport = nil; model.batchProgress = nil; model.batchError = "" }
                 }
             }
         }.padding(24)
-        .sheet(isPresented: $details) {
-            if let report = model.batchReport { BatchItemsView(report: report, readJournals: !model.previewOnly) }
-        }
     }
 }
 
@@ -63,7 +62,11 @@ struct BatchItemsView: View {
     let report: BatchReport
     private let outcomes: [UUID: BatchOutcome]
     private let readJournals: Bool
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeWorkspace) private var close
+    @State private var query = ""
+    @State private var onlyUnfinished = false
+    @State private var matches: [BatchFile] = []
+    @State private var filtering = true
     @State private var operations: [UUID: FileOperation] = [:]
     @State private var error = ""
     init(report: BatchReport, readJournals: Bool = true) {
@@ -73,23 +76,57 @@ struct BatchItemsView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(report.manifest.restoring ? "本批次恢复结果" : "本批次清理结果").font(.title2)
-            Text("文件操作 ID 与逐项 ID 相同，可在操作历史中核对或恢复；不会自动重试。").font(.caption)
-            List(report.manifest.files) { file in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(file.source.path).font(.caption).textSelection(.enabled)
-                    Text("\(report.manifest.restoring && outcomes[file.id]?.state == .moved ? "已恢复" : outcomes[file.id]?.state.title ?? "未处理") · \(file.id.uuidString)").font(.caption2).textSelection(.enabled)
+            WorkspaceHeading(symbol: "list.bullet.rectangle",
+                title: report.manifest.restoring ? "本批次恢复结果" : "本批次清理结果",
+                detail: "可按操作 ID 在历史中核对记录。未完成的文件不会自动重试。")
+            HStack(spacing: 16) {
+                WorkspaceSearch(prompt: "搜索原路径或操作 ID", text: $query)
+                Toggle("隐藏成功项", isOn: $onlyUnfinished).toggleStyle(.switch)
+            }
+            List(matches) { file in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text((file.source.path as NSString).lastPathComponent)
+                            .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
+                        Spacer()
+                        Text(report.manifest.restoring && outcomes[file.id]?.state == .moved ? "已恢复" : outcomes[file.id]?.state.title ?? "未处理")
+                            .fontWeight(.medium).fixedSize()
+                    }
+                    Text(file.source.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("操作 ID：" + file.id.uuidString).font(.caption).textSelection(.enabled)
                     if let reason = outcomes[file.id]?.reason, !reason.isEmpty { Text(reason).font(.caption).foregroundStyle(.orange) }
                     if let operation = operations[file.id] {
                         Text("关联操作日志：\(operation.state.rawValue)").font(.caption)
                         if let destination = operation.trashPath { Text("记录的废纸篓路径：" + destination).font(.caption2).textSelection(.enabled) }
                         if let message = operation.message { Text(DesktopStyle.operationReason(message)).font(.caption).foregroundStyle(.secondary) }
                     }
-                }
+                }.padding(.vertical, 5)
+            }.workspaceList().overlay {
+                if filtering { ProgressView().controlSize(.small) }
+                else if matches.isEmpty { Text("没有匹配的记录").foregroundStyle(.secondary) }
             }
-            Text(error.isEmpty ? "已载入本批次关联的 \(operations.count) 条文件操作日志。" : error).font(.caption)
-            HStack { Spacer(); Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
-        }.padding(24).frame(width: 820, height: 560)
+            HStack {
+                Text("匹配 \(matches.count) / \(report.manifest.files.count) 项").monospacedDigit()
+                Spacer()
+                Text(error.isEmpty ? "载入 \(operations.count) 条关联日志" : error).font(.callout).textSelection(.enabled)
+            }
+        }.padding(20).windowCommands(escape: close)
+        .task(id: "\(onlyUnfinished)|\(query)") {
+            filtering = true
+            let files = report.manifest.files, states = outcomes, text = query, hideSuccess = onlyUnfinished
+            let worker = Task.detached {
+                var result: [BatchFile] = []
+                for file in files {
+                    if Task.isCancelled { break }
+                    if hideSuccess && states[file.id]?.state == .moved { continue }
+                    if text.isEmpty || file.source.path.localizedCaseInsensitiveContains(text) ||
+                        file.id.uuidString.localizedCaseInsensitiveContains(text) { result.append(file) }
+                }
+                return result
+            }
+            let rows = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            if !Task.isCancelled { matches = rows; filtering = false }
+        }
         .task {
             guard readJournals else { error = "只读合成夹具，未访问本机操作记录。"; return }
             let ids = Set(report.manifest.files.map(\.id))

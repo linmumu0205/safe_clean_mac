@@ -3,6 +3,10 @@ import Foundation
 @main
 struct ModelTests {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--windows") {
+            try await runWorkspaceTests()
+            return
+        }
         if CommandLine.arguments.contains("--query-perf") {
             try await runQueryCoordinationBenchmark()
             return

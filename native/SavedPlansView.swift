@@ -2,27 +2,39 @@ import SwiftUI
 
 struct SavedPlansView: View {
     @ObservedObject var model: ScanModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeWorkspace) private var close
     @State private var selection: UUID?
+    @State private var query = ""
+    @State private var loading: UUID?
+
+    private var canRefresh: Bool { loading == nil && !model.planBusy && !model.running && !model.storageBlocked }
+    private func refresh() {
+        guard canRefresh else { return }
+        selection = nil
+        model.refreshPlans()
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let rows = model.savedPlans.filter {
+            query.isEmpty || $0.id.uuidString.localizedCaseInsensitiveContains(query) ||
+                $0.createdAt.formatted(date: .abbreviated, time: .shortened).localizedCaseInsensitiveContains(query)
+        }
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Image(systemName: "tray.full").font(.title2).foregroundStyle(DesktopStyle.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("已存扫描计划").font(.title3.weight(.semibold))
-                    Text("\(model.savedPlans.count) 个计划").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
+                WorkspaceHeading(symbol: "tray.full", title: "已保存 \(model.savedPlans.count) 个计划",
+                    detail: "载入前会重新核验文件。载入后将替换扫描结果并清空当前选择。")
                 if model.planBusy { ProgressView().controlSize(.small) }
-                Button(action: model.refreshPlans) { Image(systemName: "arrow.clockwise") }
-                    .help("刷新计划").disabled(model.planBusy)
+                #if SAFE_CLEAN_UI_PREVIEW
+                Text("模拟刷新 \(model.previewRefreshes)").font(.caption)
+                #endif
+                Button(action: refresh) { Label("刷新", systemImage: "arrow.clockwise") }
+                    .disabled(!canRefresh).help("刷新计划 (Command+R)")
             }
-            Divider()
-            if model.savedPlans.isEmpty {
-                BlankState(title: model.planBusy ? "正在读取计划…" : "暂无保存的计划", symbol: "tray")
+            WorkspaceSearch(prompt: "搜索日期或计划 ID", text: $query).disabled(loading != nil)
+            if rows.isEmpty {
+                BlankState(title: model.planBusy ? "正在读取计划…" : (query.isEmpty ? "暂无保存的计划" : "没有匹配的计划"), symbol: "tray")
             } else {
-                List(model.savedPlans, selection: $selection) { plan in
+                List(rows, selection: $selection) { plan in
                     HStack(spacing: 12) {
                         Image(systemName: plan.partial ? "doc.badge.clock" : "doc.text")
                             .foregroundStyle(plan.partial ? Color.orange : DesktopStyle.accent).frame(width: 26)
@@ -34,26 +46,30 @@ struct SavedPlansView: View {
                         }
                         Spacer()
                         Text(String(plan.id.uuidString.prefix(8))).font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondary).help(plan.id.uuidString)
                     }.padding(.vertical, 8).tag(plan.id)
-                }.listStyle(.inset).disabled(model.planBusy)
+                }.workspaceList().disabled(model.planBusy)
             }
             Divider()
             if !model.planStatus.isEmpty {
                 Text(model.planStatus).font(.footnote).textSelection(.enabled).lineLimit(3)
             }
             HStack {
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.planBusy)
+                Text("匹配 \(rows.count) / \(model.savedPlans.count) 个计划").monospacedDigit()
                 Spacer()
                 Button {
-                    if let selection {
-                        Task { if await model.reviewSavedPlan(selection) { dismiss() } }
-                    }
+                    loading = selection
                 } label: {
                     Label("核验并载入", systemImage: "checkmark.shield")
-                }.buttonStyle(.borderedProminent).disabled(selection == nil || model.planBusy || model.previewOnly)
+                }.buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(!rows.contains { $0.id == selection } || model.planBusy || model.previewOnly)
             }
-        }.padding(24).frame(width: 760, height: 540).tint(DesktopStyle.accent)
-        .interactiveDismissDisabled(model.planBusy)
+        }.padding(20).windowCommands(escape: close, refresh: refresh)
+            .onChange(of: query) { _ in selection = nil }
+            .task(id: loading) {
+                guard let id = loading else { return }
+                if await model.reviewSavedPlan(id) { close() }
+                loading = nil
+            }
     }
 }

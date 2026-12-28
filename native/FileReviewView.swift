@@ -28,42 +28,11 @@ private struct ScopeCheckbox: NSViewRepresentable {
     }
 }
 
-// Only intercept list shortcuts in this sheet. Field editors and nested sheets
-// must retain their own select-all and undo behavior.
-private struct ListShortcuts: NSViewRepresentable {
-    let selectAll: () -> Void
-    let undo: () -> Void
-    final class Host: NSView {
-        var shortcuts: ListShortcuts?
-        private var monitor: Any?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, event.window === window, window.isKeyWindow,
-                      !(window.firstResponder is NSTextView), let actions = self.shortcuts,
-                      event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
-                else { return event }
-                switch event.charactersIgnoringModifiers?.lowercased() {
-                case "a": if !event.isARepeat { actions.selectAll() }
-                case "z": if !event.isARepeat { actions.undo() }
-                default: return event
-                }
-                return nil
-            }
-        }
-        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
-    }
-    func makeNSView(context: Context) -> Host { Host() }
-    func updateNSView(_ view: Host, context: Context) { view.shortcuts = self }
-}
-
 struct FileReviewView: View {
     let area: AreaResult
     @ObservedObject var model: ScanModel
     @StateObject private var list = FileQueryModel()
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeWorkspace) private var close
     @AppStorage("review.sort") private var savedSort = "size"
     @AppStorage("review.pageSize") private var savedSize = 50
     @AppStorage("review.grouped") private var grouped = true
@@ -72,8 +41,8 @@ struct FileReviewView: View {
     @State private var expanded = Set<String>()
     @State private var confirm = false
     @State private var clearAll = false
-    @FocusState private var editing: Field?
-    private enum Field { case query, page }
+    @State private var inspected: FileSnapshot?
+    @FocusState private var editingPage: Bool
 
     private var sort: FileQuerySort { FileQuerySort(rawValue: savedSort) ?? .size }
     private var selected: Set<String> { model.selectedPaths }
@@ -83,37 +52,59 @@ struct FileReviewView: View {
     }
     private var allPage: Bool { !list.visible.isEmpty && list.pageSelectedCount == list.visible.count }
 
+    private func resetDirectories() {
+        // A page containing just one directory shouldn't require another click to see any files.
+        expanded = grouped && list.directories.count == 1 ? Set(list.directories.map(\.id)) : []
+        inspected = nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            selectionBar
-            fileList
-            pagination
-            Divider()
-            footer
+        GeometryReader { bounds in
+            let narrow = bounds.size.width < 890
+            let covered = narrow && inspected != nil
+            VStack(alignment: .leading, spacing: 10) {
+                header
+                selectionBar.disabled(covered)
+                HStack(spacing: 12) {
+                    fileList
+                        .disabled(covered)
+                        .accessibilityHidden(covered)
+                        .opacity(covered ? 0 : 1)
+                        .overlay {
+                            if narrow, let inspected { inspector(inspected) }
+                        }
+                    if !narrow, let inspected {
+                        inspector(inspected).frame(width: min(360, bounds.size.width * 0.32))
+                    }
+                }
+                pagination.disabled(covered)
+                Divider()
+                footer
+            }
+            .windowCommands(escape: {
+                if inspected != nil { inspected = nil } else { close() }
+            }, selectAll: covered ? nil : { apply(list.selectingMatches(selected)) },
+               undo: covered ? nil : { apply(list.undo(selected)) })
         }
-        .padding(22).frame(width: 900, height: 640).tint(DesktopStyle.accent)
-        .background(ListShortcuts(selectAll: { apply(list.selectingMatches(selected)) },
-                                  undo: { apply(list.undo(selected)) }).frame(width: 0, height: 0))
+        .padding(.horizontal, 20).padding(.vertical, 14)
         .onAppear { list.setPageSize([50, 100, 200].contains(savedSize) ? savedSize : 50) }
         .onChange(of: savedSize) { list.setPageSize($0) }
-        .onChange(of: grouped) { _ in list.clearAnchor(); expanded = [] }
+        .onChange(of: grouped) { _ in list.clearAnchor(); resetDirectories() }
         .onChange(of: model.selectedPaths) { list.updateSelection($0) }
         .onChange(of: list.loading) { loading in
             if !loading {
                 list.updateSelection(selected)
                 if list.pageSize != savedSize { list.setPageSize(savedSize) }
+                resetDirectories()
             }
         }
-        .onChange(of: list.page) { pageDraft = String($0); expanded = [] }
-        .onChange(of: list.pageSize) { _ in expanded = [] }
+        .onChange(of: list.page) { pageDraft = String($0); resetDirectories() }
+        .onChange(of: list.pageSize) { _ in resetDirectories() }
         .task(id: query + "|" + savedSort + "|" + model.policyRevision.uuidString) {
             guard !Task.isCancelled else { return }
             reload()
         }
         .onDisappear { list.cancel() }
-        .onChange(of: model.batchActive) { active in if active { dismiss() } }
-        .interactiveDismissDisabled(model.planBusy)
         .sheet(isPresented: $confirm) { SelectedFilesView(model: model) }
         .alert("清除所有应用、所有页和筛选外的选择？", isPresented: $clearAll) {
             Button("取消", role: .cancel) {}
@@ -121,15 +112,21 @@ struct FileReviewView: View {
         }
     }
 
+    private func inspector(_ file: FileSnapshot) -> some View {
+        CandidateInspector(file: file, model: model, canChangePolicy: current) { inspected = nil }
+            .id(file.path)
+    }
+
     private func reload() {
         expanded = []
+        inspected = nil
         list.submit(files: area.candidates, allowed: model.activePaths, revision: model.policyRevision,
                     text: query, sort: sort)
     }
 
     private func apply(_ next: @autoclosure () -> Set<String>) {
         guard current, !confirm else { return }
-        editing = nil
+        editingPage = false
         let updated = next()
         guard updated != selected else { return }
         model.selectedPaths = updated
@@ -138,19 +135,15 @@ struct FileReviewView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: DesktopStyle.symbol(area.id)).font(.title2).foregroundStyle(DesktopStyle.accent)
-                    .frame(width: 36, height: 36).background(DesktopStyle.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.title(for: area)).font(.title3.weight(.semibold)).lineLimit(1)
-                    Text(area.path.isEmpty ? "按应用汇总 · 保留原始路径" : area.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
+        VStack(spacing: 12) {
+            HStack(spacing: 14) {
+                WorkspaceHeading(symbol: area.path.isEmpty ? "app" : DesktopStyle.symbol(area.id),
+                                 title: model.title(for: area),
+                                 detail: area.path.isEmpty ? "按应用汇总 · 来自 \(area.sourceRootCount) 个区域" : area.id)
                 AppearancePicker()
             }
             HStack(spacing: 12) {
-                TextField("搜索文件路径", text: $query).textFieldStyle(.roundedBorder).focused($editing, equals: .query)
+                WorkspaceSearch(prompt: "搜索文件名或路径", text: $query)
                 Picker("列表方式", selection: $grouped) {
                     Text("按目录").tag(true)
                     Text("按文件").tag(false)
@@ -211,6 +204,32 @@ struct FileReviewView: View {
     }
 
     private var fileList: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if grouped {
+                    let allOpen = expanded.count == list.directories.count && !expanded.isEmpty
+                    Button {
+                        list.clearAnchor()
+                        if allOpen { inspected = nil }
+                        expanded = allOpen ? [] : Set(list.directories.map(\.id))
+                    } label: {
+                        Label(allOpen ? "折叠本页目录" : "展开本页目录",
+                              systemImage: allOpen ? "chevron.up" : "chevron.down")
+                    }.buttonStyle(.plain).disabled(list.directories.isEmpty || !current)
+                } else { Text("名称与路径") }
+                Spacer()
+                if grouped { Text("本页已选") }
+                Text("大小").frame(width: 84, alignment: .trailing)
+                Text("操作").frame(width: 38)
+            }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.horizontal, 15).frame(height: 31)
+                .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+            rows
+        }.workspaceList()
+    }
+
+    private var rows: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -227,11 +246,13 @@ struct FileReviewView: View {
                     }
                 }.padding(.horizontal, 6)
             }
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.secondary.opacity(0.18)))
             .overlay {
                 if list.rows.isEmpty && !list.loading && list.error.isEmpty {
-                    Text("没有匹配文件，请检查搜索条件或忽略规则。").foregroundStyle(.secondary)
+                    VStack(spacing: 8) {
+                        Text(query.isEmpty ? "当前没有候选文件，请检查忽略规则。" : "没有匹配的文件")
+                            .foregroundStyle(.secondary)
+                        if !query.isEmpty { Button("清空搜索条件") { query = "" } }
+                    }
                 }
             }.disabled(!current)
             .onChange(of: list.page) { _ in scroll.scrollTo("top") }
@@ -253,9 +274,12 @@ struct FileReviewView: View {
                     apply(list.selecting(directory.files, in: selected, included: $0))
                 }.frame(width: 17, height: 24)
                 Button {
-                    editing = nil
+                    editingPage = false
                     list.clearAnchor()
-                    if isOpen { expanded.remove(path) } else { expanded.insert(path) }
+                    if isOpen {
+                        if inspected?.parentPath == path { inspected = nil }
+                        expanded.remove(path)
+                    } else { expanded.insert(path) }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.caption).frame(width: 12)
@@ -270,8 +294,8 @@ struct FileReviewView: View {
                 if personal > 0 {
                     Label("关注 \(personal)", systemImage: "hand.raised").font(.caption).help(ReviewRisk.personal.hint)
                 }
-                Text("本页 \(count) / \(directory.files.count)").font(.callout).foregroundStyle(.secondary)
-                Text(DesktopStyle.bytes(directory.bytes)).frame(width: 82, alignment: .trailing)
+                Text("\(count) / \(directory.files.count)").font(.callout).foregroundStyle(.secondary).fixedSize()
+                Text(DesktopStyle.bytes(directory.bytes)).frame(width: 84, alignment: .trailing)
                 Menu {
                     Button("选择该目录的全部匹配（\(total) 项，跨页）") {
                         apply(list.selectingMatches(selected, directory: path))
@@ -279,7 +303,7 @@ struct FileReviewView: View {
                     Button("取消该目录的全部匹配（跨页）") {
                         apply(list.selectingMatches(selected, included: false, directory: path))
                     }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).frame(width: 38)
                     .accessibilityLabel("目录的跨页选择：" + path)
             }.monospacedDigit().padding(.horizontal, 9).padding(.vertical, 9)
                 .background(DesktopStyle.accent.opacity(count > 0 ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
@@ -306,8 +330,19 @@ struct FileReviewView: View {
                 }.toggleStyle(.checkbox).accessibilityHint(risk.rawValue + "。" + risk.hint)
                 if risk == .personal { Label("可能含个人内容", systemImage: "hand.raised").font(.caption).fixedSize() }
                 Text(DesktopStyle.bytes(file.size)).monospacedDigit().frame(width: 84, alignment: .trailing)
-                CandidateActionsView(file: file, model: model)
-            }.padding(9).background(DesktopStyle.accent.opacity(picked ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 7))
+                Button {
+                    // A mouse click on an info button need not resign the search field on macOS.
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    inspected = inspected?.path == file.path ? nil : file
+                } label: {
+                    Image(systemName: inspected?.path == file.path ? "info.circle.fill" : "info.circle")
+                        .font(.system(size: 15)).foregroundStyle(DesktopStyle.accent)
+                        .frame(width: 38, height: 26).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("文件详情、风险说明与忽略选项")
+                    .accessibilityLabel("文件详情：" + (file.path as NSString).lastPathComponent)
+                    .accessibilityValue(inspected?.path == file.path ? "已展开" : "已收起")
+            }.padding(.horizontal, 9).padding(.vertical, 6)
+                .background(DesktopStyle.accent.opacity(picked ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 7))
             Divider()
         }
     }
@@ -324,11 +359,12 @@ struct FileReviewView: View {
             Button { list.setPage(list.page - 1) } label: { Image(systemName: "chevron.left") }
                 .accessibilityLabel("上一页").disabled(list.page == 1)
             TextField("页码", text: $pageDraft).textFieldStyle(.roundedBorder)
-                .focused($editing, equals: .page).multilineTextAlignment(.center).frame(width: 50)
+                .focused($editingPage).multilineTextAlignment(.center).frame(width: 50)
+                .onExitCommand { pageDraft = String(list.page); editingPage = false }
                 .accessibilityLabel("跳转页码").onSubmit {
                     list.setPage(Int(pageDraft) ?? list.page)
                     pageDraft = String(list.page)
-                    editing = nil
+                    editingPage = false
                 }
             Text("/ \(list.pageCount) 页")
             Button { list.setPage(list.page + 1) } label: { Image(systemName: "chevron.right") }
@@ -338,20 +374,19 @@ struct FileReviewView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.planBusy)
             if !area.path.isEmpty {
                 Button { NSWorkspace.shared.open(URL(fileURLWithPath: area.path)) } label: {
                     Label("Finder", systemImage: "folder")
                 }.disabled(model.previewOnly)
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text("全局已选 \(selected.count.formatted()) 项 · \(DesktopStyle.bytes(model.selectedBytes))").fontWeight(.semibold)
                 if current {
                     Text("其他页 \(list.selectedCount - list.pageSelectedCount) 项 · 筛选外 \(max(0, selected.count - list.selectedCount)) 项")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.monospacedDigit()
+            Spacer()
             Button { confirm = true } label: { Label("审查已选", systemImage: "checklist") }
                 .buttonStyle(.borderedProminent).disabled(!current || selected.isEmpty)
         }.controlSize(.large)

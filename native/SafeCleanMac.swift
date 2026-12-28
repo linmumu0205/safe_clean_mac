@@ -25,6 +25,9 @@ final class ScanModel: ObservableObject {
     @Published var days = 30
     @Published var planStatus = ""
     @Published var planBusy = false
+    #if SAFE_CLEAN_UI_PREVIEW
+    @Published private(set) var previewRefreshes = 0
+    #endif
     @Published var operations: [FileOperation] = []
     @Published var savedPlans: [PlanSummary] = []
     @Published var actionReport: ActionReport?
@@ -164,6 +167,9 @@ final class ScanModel: ObservableObject {
     }
 
     func discoverAreas() {
+        #if SAFE_CLEAN_UI_PREVIEW
+        previewRefreshes += 1
+        #endif
         guard !previewOnly else { return }
         guard !discovering, !storageBlocked else { return }
         discovering = true
@@ -359,6 +365,9 @@ final class ScanModel: ObservableObject {
     }
 
     func refreshHistory() {
+        #if SAFE_CLEAN_UI_PREVIEW
+        previewRefreshes += 1
+        #endif
         guard !previewOnly, !planBusy, !running, !storageBlocked else { return }
         planBusy = true
         historyError = ""
@@ -436,6 +445,9 @@ final class ScanModel: ObservableObject {
     }
 
     func refreshPlans() {
+        #if SAFE_CLEAN_UI_PREVIEW
+        previewRefreshes += 1
+        #endif
         guard !previewOnly, !running, !planBusy, !storageBlocked else { return }
         planBusy = true
         Task {
@@ -459,6 +471,7 @@ final class ScanModel: ObservableObject {
                         catalog: ApplicationCatalog.discover())
                     return (plan, plan.review(allowedAreas: areas, permits: current.permits))
                 }.value
+                guard !Task.isCancelled else { return false }
                 results = review.areas
                 rawResults = review.areas
                 selectedPaths = []
@@ -493,12 +506,7 @@ final class ScanModel: ObservableObject {
 
 struct MainView: View {
     @StateObject private var model = ScanModel()
-    @State private var review: AreaResult?
-    @State private var showHistory = false
-    @State private var showScope = false
-    @State private var showPlans = false
-    @State private var showIgnores = false
-    @State private var showCoverage = false
+    @StateObject private var workspace = WorkspaceWindow()
     @State private var showSelected = false
     @State private var grouping = "applications"
     @State private var query = ""
@@ -508,6 +516,11 @@ struct MainView: View {
     init() {}
     init(model: ScanModel) { _model = StateObject(wrappedValue: model) }
     private var showingBatch: Bool { model.batchActive || model.batchReport != nil || !model.batchError.isEmpty }
+
+    private func review(_ area: AreaResult) {
+        guard !model.running, !model.planBusy else { return }
+        workspace.show(.files(area.id, category)) { FileReviewView(area: area, model: model) }
+    }
 
     private var visibleAreas: [AreaResult] {
         model.results.filter {
@@ -531,7 +544,9 @@ struct MainView: View {
                     MetricView(label: "已检查区域", value: model.results.count.formatted(), symbol: "square.grid.2x2")
                 }.padding(24)
                 if !model.coverage.isEmpty {
-                    CoverageBand(entries: model.coverage) { showCoverage = true }
+                    CoverageBand(entries: model.coverage) {
+                        workspace.show(.coverage) { CoverageDetailsView(model: model) }
+                    }
                         .padding(.horizontal, 24).padding(.bottom, 12)
                 }
                 Divider()
@@ -543,32 +558,29 @@ struct MainView: View {
                         ForEach(ScanCategory.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented).frame(width: 310)
                     Spacer()
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("搜索应用或区域", text: $query).textFieldStyle(.plain)
-                    }.padding(7).frame(width: 200)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    WorkspaceSearch(prompt: "搜索应用或区域", text: $query).frame(minWidth: 150, maxWidth: 210)
                 }.padding(.horizontal, 24).padding(.vertical, 14)
                 }
                 if showingBatch {
-                    BatchExecutionView(model: model)
+                    BatchExecutionView(model: model) { report in
+                        workspace.show(.batch(report.id)) {
+                            BatchItemsView(report: report, readJournals: !model.previewOnly)
+                        }
+                    }
                 } else if grouping == "applications" && !model.results.isEmpty && !model.running {
-                    ApplicationResultsView(model: model, category: category, query: query) { review = $0 }
+                    ApplicationResultsView(model: model, category: category, query: query, open: review)
+                        .disabled(workspace.reviewing)
                 } else { areaList }
                 Divider()
                 footer
             }.background(Color(nsColor: .textBackgroundColor))
         }
-        .frame(minWidth: 1040, minHeight: 650)
-        .background(BatchWindowGuard(model: model).frame(width: 0, height: 0))
+        .frame(minWidth: 960, minHeight: 620)
+        .background(BatchWindowGuard(model: model, workspace: workspace).frame(width: 0, height: 0))
+        .windowCommands()
         .tint(DesktopStyle.accent)
-        .sheet(item: $review) { FileReviewView(area: $0, model: model) }
-        .sheet(isPresented: $showHistory) { OperationHistoryView(model: model) }
-        .sheet(isPresented: $showScope) { ScanScopeView(model: model) }
-        .sheet(isPresented: $showPlans) { SavedPlansView(model: model) }
-        .sheet(isPresented: $showIgnores) { IgnoreManagementView(model: model) }
-        .sheet(isPresented: $showCoverage) { CoverageDetailsView(entries: model.coverage) }
         .sheet(isPresented: $showSelected) { SelectedFilesView(model: model) }
+        .onReceive(model.$batchActive) { if $0 { workspace.showBatch() } }
         .onChange(of: model.batchStopping) { stopping in
             if stopping { DesktopStyle.announce("正在停止，请等待当前文件收尾") }
         }
@@ -620,11 +632,13 @@ struct MainView: View {
                     .padding(10).foregroundStyle(DesktopStyle.accent)
                     .background(DesktopStyle.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
                 sideButton("扫描范围", symbol: "slider.horizontal.3") {
-                    showScope = true; model.discoverAreas()
+                    workspace.show(.scope) { ScanScopeView(model: model).onAppear { model.discoverAreas() } }
                 }
-                sideButton("忽略列表", symbol: "eye.slash") { showIgnores = true }
+                sideButton("忽略列表", symbol: "eye.slash") {
+                    workspace.show(.ignores) { IgnoreManagementView(model: model) }
+                }
                 sideButton("历史与恢复", symbol: "clock.arrow.circlepath") {
-                    showHistory = true; model.refreshHistory()
+                    workspace.show(.history) { OperationHistoryView(model: model).onAppear { model.refreshHistory() } }
                 }
             }
             Divider()
@@ -632,9 +646,16 @@ struct MainView: View {
                 Text("扫描计划").font(.caption).foregroundStyle(.secondary)
                 sideButton("保存当前计划", symbol: "square.and.arrow.down", disabled: model.results.isEmpty) { model.savePlan() }
                 sideButton("核验最近计划", symbol: "checkmark.shield") { model.verifyRecentPlan() }
-                sideButton("浏览已存计划", symbol: "tray.full") { showPlans = true; model.refreshPlans() }
+                sideButton("浏览已存计划", symbol: "tray.full") {
+                    workspace.show(.plans) { SavedPlansView(model: model).onAppear { model.refreshPlans() } }
+                }
             }
             Spacer()
+            if let page = workspace.page {
+                Button { workspace.reveal() } label: {
+                    Label("返回" + page.title, systemImage: "macwindow.on.rectangle")
+                }.buttonStyle(.link).lineLimit(1)
+            }
             Label("仅在本机处理", systemImage: "lock.shield")
                 .font(.caption).foregroundStyle(.secondary)
             Text("\(AppDataVersion.application) (\(AppDataVersion.build)) · 本地测试版").font(.caption2).foregroundStyle(.tertiary)
@@ -647,7 +668,7 @@ struct MainView: View {
         Button(action: action) {
             Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8).padding(.horizontal, 10).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(disabled || model.running || model.planBusy || model.storageBlocked)
+        }.buttonStyle(.plain).disabled(disabled || model.running || model.planBusy || model.storageBlocked || workspace.reviewing)
     }
 
     private var header: some View {
@@ -670,9 +691,12 @@ struct MainView: View {
                         Label(model.stopping ? "正在停止" : "停止扫描", systemImage: "stop.fill")
                     }.disabled(model.stopping)
                 } else if !showingBatch {
-                    Button(action: model.start) {
+                    Button {
+                        if workspace.closeForNavigation() { model.start() }
+                    } label: {
                         Label(model.results.isEmpty ? "开始扫描" : "重新扫描", systemImage: "magnifyingglass")
-                    }.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.planBusy || model.storageBlocked)
+                    }.buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(model.planBusy || model.storageBlocked || workspace.reviewing)
                 }
             }
             if !showingBatch { HStack {
@@ -697,7 +721,7 @@ struct MainView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(visibleAreas) { area in
-                        Button { review = area } label: {
+                        Button { review(area) } label: {
                             HStack(spacing: 14) {
                                 Image(systemName: DesktopStyle.symbol(area.id))
                                     .font(.system(size: 19)).foregroundStyle(DesktopStyle.accent)
@@ -718,7 +742,7 @@ struct MainView: View {
                                 }
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }.padding(.vertical, 14).contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(model.running || model.planBusy)
+                        }.buttonStyle(.plain).disabled(model.running || model.planBusy || workspace.reviewing)
                         Divider()
                     }
                 }.padding(.horizontal, 24)
@@ -731,9 +755,12 @@ struct MainView: View {
             if !showingBatch { HStack {
                 Text("全局已选 \(model.selectedFiles.count) 项 · \(DesktopStyle.bytes(model.selectedBytes)) · 当前筛选隐藏 \(mainHiddenCount) 项")
                 Spacer()
-                Button("审查已选") { showSelected = true }
+                Button("审查已选") {
+                    if workspace.closeForNavigation() { showSelected = true }
+                }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(model.selectedFiles.isEmpty || model.running || model.planBusy || model.storageBlocked || !model.policyError.isEmpty)
+                    .disabled(model.selectedFiles.isEmpty || model.running || model.planBusy || model.storageBlocked ||
+                              workspace.reviewing || !model.policyError.isEmpty)
             }.font(.callout) }
             if !model.upgradeError.isEmpty {
                 Label(model.upgradeError, systemImage: "exclamationmark.lock").foregroundStyle(.orange)

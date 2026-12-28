@@ -25,11 +25,13 @@ jobs:
       - name: Verify icon representations
         run: xcrun swift -module-cache-path dist/module-cache scripts/verify-icons.swift "$PWD"
       - name: Verify mounted app
-        run: SAFE_CLEAN_EXPECTED_VERSION=0.6.0 SAFE_CLEAN_EXPECTED_BUILD=8 bash scripts/verify-dmg.sh dist/SafeCleanMac-0.6.0-preview-arm64.dmg dist/ci-install
+        run: SAFE_CLEAN_EXPECTED_VERSION=0.7.0 SAFE_CLEAN_EXPECTED_BUILD=9 bash scripts/verify-dmg.sh dist/SafeCleanMac-0.7.0-preview-arm64.dmg dist/ci-install
+      - name: Verify package checksum
+        run: cd dist && shasum -a 256 -c SafeCleanMac-0.7.0-preview-arm64.dmg.sha256
       - uses: actions/upload-artifact@v6
         with:
           name: SafeCleanMac-testing-arm64
           path: |
-            dist/*.dmg
-            dist/*.sha256
+            dist/SafeCleanMac-0.7.0-preview-arm64.dmg
+            dist/SafeCleanMac-0.7.0-preview-arm64.dmg.sha256
           if-no-files-found: error
