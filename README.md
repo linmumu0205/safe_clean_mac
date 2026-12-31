@@ -1,5 +1,7 @@
 # Safe Clean Mac
 
+[English quick start](README_EN.md)
+
 <img src="native/Assets/AppIcon-deep-sea.png" width="128" alt="Safe Clean Mac 图标">
 
 一个以谨慎、透明、可复核为原则的 macOS 本地清理工具。
