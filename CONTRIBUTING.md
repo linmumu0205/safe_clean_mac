@@ -41,6 +41,3 @@ The existing [macOS workflow](.github/workflows/macos.yml) checks native and mod
 - Preserve explicit user confirmation and recoverability; do not claim caches are always disposable.
 
 Do not publish a release, change tags or bypass repository checks as part of an unrelated contribution.
-++ b/README.md
-欢迎提交真实问题及改进，参见 [贡献与问题反馈指南](CONTRIBUTING.md)。
-
